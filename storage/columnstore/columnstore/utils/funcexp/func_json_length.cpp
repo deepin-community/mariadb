@@ -1,6 +1,7 @@
 #include "functor_json.h"
 #include "functioncolumn.h"
 #include "constantcolumn.h"
+#include "json_lib.h"
 using namespace execplan;
 
 #include "rowgroup.h"
@@ -15,19 +16,18 @@ using namespace funcexp::helpers;
 namespace funcexp
 {
 CalpontSystemCatalog::ColType Func_json_length::operationType(FunctionParm& fp,
-                                                              CalpontSystemCatalog::ColType& resultType)
+                                                              CalpontSystemCatalog::ColType& /*resultType*/)
 {
   return fp[0]->data()->resultType();
 }
 
 int64_t Func_json_length::getIntVal(rowgroup::Row& row, FunctionParm& fp, bool& isNull,
-                                    execplan::CalpontSystemCatalog::ColType& op_ct)
+                                    execplan::CalpontSystemCatalog::ColType& /*op_ct*/)
 {
   const auto& js = fp[0]->data()->getStrVal(row, isNull);
   if (isNull)
     return 0;
 
-  json_engine_t jsEg;
   int length = 0;
   int err;
 

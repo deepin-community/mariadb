@@ -29,11 +29,12 @@
 #include <sys/types.h>
 #include <climits>
 #include <string>
-#include <time.h>
+#include <ctime>
 #include "mcs_basic_types.h"
 #include "logicalpartition.h"
 
-#include <tr1/unordered_map>
+#include <unordered.h>
+
 #ifndef _UNORDERED_MAP_FIX_
 #define _UNORDERED_MAP_FIX_
 #endif  //_UNORDERED_MAP_FIX_
@@ -153,6 +154,7 @@ struct CPMaxMin
     int64_t min_;
   };
   bool isBinaryColumn;  // XXX: these two fields should be replaced with type handler pointer.
+  CPMaxMin() : max(0), min(0), seqNum(0), max_(0), min_(0), isBinaryColumn(false) {}
 };
 typedef std::tr1::unordered_map<LBID_t, CPMaxMin> CPMaxMinMap_t;
 
@@ -200,6 +202,7 @@ struct CPMaxMinMerge
     int128_t bigMin;
     int64_t min_;
   };
+  CPMaxMinMerge() : max(0), min(0), seqNum(0), type(execplan::CalpontSystemCatalog::UNDEFINED), colWidth(0), newExtent(false), max_(0), min_(0) {}
 };
 typedef std::tr1::unordered_map<LBID_t, CPMaxMinMerge> CPMaxMinMergeMap_t;
 
@@ -248,10 +251,10 @@ struct TableLockInfo : public messageqcpp::Serializeable
   std::vector<uint32_t> dbrootList;
 
   bool overlaps(const TableLockInfo&, const std::set<uint32_t>& sPMList) const;
-  EXPORT void serialize(messageqcpp::ByteStream& bs) const;
+  EXPORT void serialize(messageqcpp::ByteStream& bs) const override;
   EXPORT void serialize(std::ostream&) const;
   EXPORT void deserialize(std::istream&);
-  EXPORT void deserialize(messageqcpp::ByteStream& bs);
+  EXPORT void deserialize(messageqcpp::ByteStream& bs) override;
   EXPORT void serialize(idbdatafile::IDBDataFile*) const;
   EXPORT void deserialize(idbdatafile::IDBDataFile*);
   EXPORT void serialize(char* buffer, uint32_t& offset);
@@ -259,7 +262,7 @@ struct TableLockInfo : public messageqcpp::Serializeable
   bool operator<(const TableLockInfo&) const;
 
  private:
-  void serializeElement(char* buffer, const char* src, const uint32_t size, uint32_t& offset);
+  void serializeElement(char* buffer, const char* src, uint32_t size, uint32_t& offset);
 };
 
 /// A Serializeable version of InlineLBIDRange
@@ -274,15 +277,15 @@ class LBIDRange : public messageqcpp::Serializeable
   {
   }
   EXPORT LBIDRange(const LBIDRange& l);
-  EXPORT LBIDRange(const InlineLBIDRange& l);
+  EXPORT explicit LBIDRange(const InlineLBIDRange& l);
   EXPORT LBIDRange& operator=(const LBIDRange& l);
   EXPORT LBIDRange& operator=(const InlineLBIDRange& l);
-  EXPORT virtual ~LBIDRange();
+  EXPORT ~LBIDRange() override;
 
   /** The Serializeable interface.  Exports the instance to the bytestream */
-  EXPORT virtual void serialize(messageqcpp::ByteStream& bs) const;
+  EXPORT void serialize(messageqcpp::ByteStream& bs) const override;
   /** The Serializeable interface.  Initializes itself from the bytestrem. */
-  EXPORT virtual void deserialize(messageqcpp::ByteStream& bs);
+  EXPORT void deserialize(messageqcpp::ByteStream& bs) override;
 };
 
 /* To support bulkVSSLookup() */
@@ -312,7 +315,7 @@ struct BulkUpdateDBRootArg
   {
     return startLBID < b.startLBID;
   }
-  BulkUpdateDBRootArg(LBID_t l = 0, uint16_t d = 0) : startLBID(l), dbRoot(d)
+  explicit BulkUpdateDBRootArg(LBID_t l = 0, uint16_t d = 0) : startLBID(l), dbRoot(d)
   {
   }
 };
@@ -347,9 +350,9 @@ class VBRange : public messageqcpp::Serializeable
   EXPORT VBRange();
   EXPORT VBRange(const VBRange& v);
   EXPORT VBRange& operator=(const VBRange& v);
-  EXPORT virtual ~VBRange();
-  EXPORT virtual void serialize(messageqcpp::ByteStream& bs) const;
-  EXPORT virtual void deserialize(messageqcpp::ByteStream& bs);
+  EXPORT ~VBRange() override;
+  EXPORT void serialize(messageqcpp::ByteStream& bs) const override;
+  EXPORT void deserialize(messageqcpp::ByteStream& bs) override;
 };
 
 // Structure used to return HWM information for each DbRoot in a PM
@@ -371,7 +374,7 @@ struct EmDbRootHWMInfo
   {
     init(0);
   }
-  EmDbRootHWMInfo(uint16_t root)
+  explicit EmDbRootHWMInfo(uint16_t root)
   {
     init(root);
   }
@@ -428,7 +431,7 @@ EXPORT void log(const std::string& msg, logging::LOG_TYPE = logging::LOG_TYPE_CR
 EXPORT void log_errno(const std::string& msg, logging::LOG_TYPE = logging::LOG_TYPE_CRITICAL);
 EXPORT void errString(int rc, std::string& errMsg);
 
-const struct timespec FIVE_MIN_TIMEOUT = {300, 0};
+// Note: Unresponsive timeouts are now configurable in the master and not defined here.
 
 /* Function identifiers used for master-slave communication.
 
@@ -614,13 +617,13 @@ class QueryContext : public messageqcpp::Serializeable
     currentTxns.reset(new std::vector<VER_t>());
   }
 
-  void serialize(messageqcpp::ByteStream& bs) const
+  void serialize(messageqcpp::ByteStream& bs) const override
   {
     bs << currentScn;
     serializeInlineVector(bs, *currentTxns);
   }
 
-  void deserialize(messageqcpp::ByteStream& bs)
+  void deserialize(messageqcpp::ByteStream& bs) override
   {
     bs >> currentScn;
     deserializeInlineVector(bs, *currentTxns);

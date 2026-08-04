@@ -34,6 +34,7 @@ struct JoinInfo
   std::string fAlias;
   std::string fSchema;
   std::string fView;
+  execplan::Partitions fPartitions;
   AnyDataListSPtr fDl;           // output data list
   rowgroup::RowGroup fRowGroup;  // rowgroup meta data for the data list
   // colOid and alias can be retrieved from JobInfo.tupleKeyVec using join key.
@@ -66,6 +67,7 @@ struct TableInfo
   std::string fName;
   std::string fAlias;
   std::string fSchema;
+  execplan::Partitions fPartitions;
   std::string fView;
   uint64_t fSubId;
   JobStepVector fQuerySteps;
@@ -87,7 +89,7 @@ struct TableInfo
   rowgroup::RowGroup fRowGroup;      // output rowgroup meta data
   std::set<uint32_t> fJoinedTables;  // tables directly/indirectly joined to this table
 
-  TableInfo() : fTableOid(-1), fVisited(false)
+  TableInfo() : fTableOid(-1), fSubId(0), fVisited(false)
   {
   }
 };
@@ -103,6 +105,7 @@ struct FunctionJoinInfo
   std::vector<std::string> fAlias;
   std::vector<std::string> fView;
   std::vector<std::string> fSchema;
+  std::vector<execplan::Partitions> fPartitionss;
   JobStepVector fStep;
   JoinType fJoinType;
   int64_t fJoinId;
@@ -126,7 +129,11 @@ void associateTupleJobSteps(JobStepVector& querySteps, JobStepVector& projectSte
 void orExpresssion(const execplan::Operator* op, JobInfo& jobInfo);
 
 // union the queries and return the tuple union step
-SJSTEP unionQueries(JobStepVector& queries, uint64_t distinctUnionNum, JobInfo& jobInfo);
+SJSTEP unionQueries(JobStepVector& queries, uint64_t distinctUnionNum, JobInfo& jobInfo, uint32_t keyCount);
+SJSTEP recursiveUnionQueries(JobStepVector& queries, uint64_t distinctUnionNum, JobInfo& jobInfo,
+                             JobStepVector& recurQueries, uint32_t keyCount);
+void addAnnexStep(JobStepVector& querySteps, DeliveredTableMap& deliverySteps, JobInfo& jobInfo,
+                  IDBQueryType queryType = execplan::IDBQueryType::SELECT);
 
 // Used for join graph analysis.
 // WHITE - node is not processed.

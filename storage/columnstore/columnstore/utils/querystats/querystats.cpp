@@ -75,6 +75,7 @@ void QueryStats::reset()
   fHost.clear();
   fUser.clear();
   fPriority.clear();
+  fPriorityLevel = 0;
 }
 
 void QueryStats::serialize(ByteStream& b)
@@ -238,7 +239,8 @@ uint32_t QueryStats::userPriority(string _host, const string _user)
   if (!fPriority.empty())
     return fPriorityLevel;
 
-  ResourceManager rm;
+  bool runningInExeMgr = false;
+  ResourceManager rm(runningInExeMgr);
   fPriorityLevel = DEFAULT_USER_PRIORITY_LEVEL;
   fPriority = DEFAULT_USER_PRIORITY;
 

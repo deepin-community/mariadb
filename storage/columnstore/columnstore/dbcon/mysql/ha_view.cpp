@@ -42,6 +42,7 @@ using namespace execplan;
 
 #include "ha_subquery.h"
 #include "ha_view.h"
+#include "ha_mcs_common.h"
 
 namespace cal_impl_if
 {
@@ -128,10 +129,18 @@ void View::transform()
         gwi.viewList.push_back(view);
         view->transform();
       }
+      else if (table_ptr->table_function)
+      {
+        // MCOL-6300: Table functions (e.g. JSON_TABLE) are virtual tables
+        // that cannot be handled by ColumnStore.
+        gwi.fatalParseError = true;
+        gwi.parseErrorText = "Table functions (e.g. JSON_TABLE) are not supported by ColumnStore.";
+        break;
+      }
       else
       {
         // check foreign engine tables
-        bool columnStore = (table_ptr->table ? isMCSTable(table_ptr->table) : true);
+        bool columnStore = (table_ptr->table ? ha_mcs_common::isMCSTable(table_ptr->table) : true);
 
         // trigger system catalog cache
         if (columnStore)

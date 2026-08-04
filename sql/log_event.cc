@@ -209,7 +209,7 @@ private:
   Log_event *m_ev; // Used for Flashback
 };
 
-#ifndef DBUG_OFF
+#if !defined DBUG_OFF && defined DBUG_TRACE
 #define DBUG_DUMP_EVENT_BUF(B,L)                                         \
   do {                                                                   \
     const uchar *_buf=(uchar*)(B);                                       \
@@ -1368,7 +1368,7 @@ code_name(int code)
   case Q_GTID_FLAGS3: return "Q_GTID_FLAGS3";
   case Q_CHARACTER_SET_COLLATIONS: return "Q_CHARACTER_SET_COLLATIONS";
   }
-  sprintf(buf, "CODE#%d", code);
+  snprintf(buf, sizeof(buf), "CODE#%d", code);
   return buf;
 }
 #endif
@@ -1947,7 +1947,7 @@ Query_log_event::begin_event(String *packet, ulong ev_offset,
   uchar *p= (uchar *)packet->ptr() + ev_offset;
   uchar *q= p + LOG_EVENT_HEADER_LEN;
   size_t data_len= packet->length() - ev_offset;
-  size_t dummy_bytes;
+  uint dummy_bytes;
   uint16 flags;
 
   if (checksum_alg == BINLOG_CHECKSUM_ALG_CRC32)
@@ -1975,10 +1975,14 @@ Query_log_event::begin_event(String *packet, ulong ev_offset,
     DUMMY value, and will skip the rest of the status vars section.
   */
   DBUG_ASSERT(data_len >= LOG_EVENT_HEADER_LEN + GTID_HEADER_LEN);
-  dummy_bytes= data_len - (LOG_EVENT_HEADER_LEN + GTID_HEADER_LEN);
+  if (data_len < LOG_EVENT_HEADER_LEN + GTID_HEADER_LEN)
+    return 1;
+  DBUG_ASSERT(std::numeric_limits<uint16>::max() >=
+              (data_len - (LOG_EVENT_HEADER_LEN + GTID_HEADER_LEN)));
+  dummy_bytes=
+      static_cast<uint>(data_len - (LOG_EVENT_HEADER_LEN + GTID_HEADER_LEN));
   int2store(q + Q_STATUS_VARS_LEN_OFFSET, dummy_bytes);
-  for (size_t i= 0; i < dummy_bytes; i++)
-    q[Q_DATA_OFFSET + i]= Q_DUMMY;
+  bfill(&q[Q_DATA_OFFSET], dummy_bytes, Q_DUMMY);
   q[Q_DATA_OFFSET + dummy_bytes]= 0; /* Zero terminator for empty db */
   q+= Q_DATA_OFFSET + dummy_bytes + 1;
 
@@ -2299,7 +2303,7 @@ void Format_description_log_event::deduct_options_written_to_bin_log()
 {
   options_written_to_bin_log= OPTION_AUTO_IS_NULL | OPTION_NOT_AUTOCOMMIT |
               OPTION_NO_FOREIGN_KEY_CHECKS | OPTION_RELAXED_UNIQUE_CHECKS |
-              OPTION_INSERT_HISTORY;
+              OPTION_INSERT_HISTORY | OPTION_NO_CHECK_CONSTRAINT_CHECKS;
   if (!server_version_split.version_is_valid() ||
       server_version_split.kind == master_version_split::KIND_MYSQL ||
       server_version_split < Version(10,5,2))
@@ -2485,8 +2489,10 @@ Gtid_log_event::Gtid_log_event(const uchar *buf, uint event_len,
     buf+= 2;
 
     long data_length= xid.bqual_length + xid.gtrid_length;
-    if (event_len < static_cast<uint>(buf - buf_0) + data_length)
+    if (event_len < static_cast<uint>(buf - buf_0) + data_length ||
+        xid.gtrid_length > MAXGTRIDSIZE || xid.bqual_length > MAXBQUALSIZE)
     {
+      xid.formatID= -1;
       seq_no= 0;
       return;
     }

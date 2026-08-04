@@ -34,10 +34,11 @@
 #include <string.h>
 #include <vector>
 #include <sstream>
-#include <boost/filesystem/path.hpp>
-#include <boost/filesystem/convenience.hpp>
+
+#include <boost/filesystem.hpp>
 #include <boost/uuid/uuid.hpp>
 #include <boost/uuid/uuid_generators.hpp>
+
 #include <pwd.h>
 
 #include "we_bulkstatus.h"
@@ -71,7 +72,7 @@ const std::string ERR_LOG_SUFFIX = ".err";  // Job err log file suffix
 namespace WriteEngine
 {
 /* static */ std::vector<std::shared_ptr<TableInfo>> BulkLoad::fTableInfo;
-/* static */ boost::mutex* BulkLoad::fDDLMutex = 0;
+/* static */ boost::mutex* BulkLoad::fDDLMutex = new boost::mutex();
 
 /* static */ const std::string BulkLoad::DIR_BULK_JOB("job");
 /* static */ const std::string BulkLoad::DIR_BULK_TEMP_JOB("tmpjob");
@@ -139,35 +140,8 @@ struct CancellationThread
 // Constructor
 //------------------------------------------------------------------------------
 BulkLoad::BulkLoad()
- : fColOp(new ColumnOpBulk())
- , fColDelim('\0')
- , fNoOfBuffers(-1)
- , fBufferSize(-1)
- , fFileVbufSize(-1)
- , fMaxErrors(-1)
- , fNoOfParseThreads(3)
- , fNoOfReadThreads(1)
- , fKeepRbMetaFiles(false)
- , fNullStringMode(false)
- , fEnclosedByChar('\0')
- ,  // not enabled unless user overrides enclosed by char
- fEscapeChar('\0')
- , fTotalTime(0.0)
- , fBulkMode(BULK_MODE_LOCAL)
- , fbTruncationAsError(false)
- , fImportDataMode(IMPORT_DATA_TEXT)
- , fbContinue(false)
- , fDisableTimeOut(false)
- , fUUID(boost::uuids::nil_generator()())
- , fTimeZone(dataconvert::systemTimeZoneOffset())
- , fUsername("mysql")  // MCOL-4328 default file owner
 {
-  fTableInfo.clear();
   setDebugLevel(DEBUG_0);
-
-  fDDLMutex = new boost::mutex();
-  memset(&fStartTime, 0, sizeof(timeval));
-  memset(&fEndTime, 0, sizeof(timeval));
 }
 
 //------------------------------------------------------------------------------
@@ -355,7 +329,7 @@ int BulkLoad::loadJobInfo(const string& fullName, bool bUseTempJobFile, int argc
       fLog.logMsg(oss.str(), rc, MSGLVL_ERROR);
       return rc;
     }
-    catch(std::exception& ex)
+    catch (std::exception& ex)
     {
       rc = ERR_UNKNOWN;
       std::ostringstream oss;
@@ -364,7 +338,7 @@ int BulkLoad::loadJobInfo(const string& fullName, bool bUseTempJobFile, int argc
       fLog.logMsg(oss.str(), rc, MSGLVL_ERROR);
       return rc;
     }
-    catch(...)
+    catch (...)
     {
       rc = ERR_UNKNOWN;
       std::ostringstream oss;
@@ -378,10 +352,10 @@ int BulkLoad::loadJobInfo(const string& fullName, bool bUseTempJobFile, int argc
     // tableAUXColOid = 0
     if (tableAUXColOid > 3000)
     {
-      JobColumn curColumn("aux", tableAUXColOid, execplan::AUX_COL_DATATYPE_STRING,
-        execplan::AUX_COL_WIDTH, execplan::AUX_COL_WIDTH,
-        execplan::AUX_COL_COMPRESSION_TYPE, execplan::AUX_COL_COMPRESSION_TYPE,
-        execplan::AUX_COL_MINVALUE, execplan::AUX_COL_MAXVALUE, true, 1);
+      JobColumn curColumn("aux", tableAUXColOid, execplan::AUX_COL_DATATYPE_STRING, execplan::AUX_COL_WIDTH,
+                          execplan::AUX_COL_WIDTH, execplan::AUX_COL_COMPRESSION_TYPE,
+                          execplan::AUX_COL_COMPRESSION_TYPE, execplan::AUX_COL_MINVALUE,
+                          execplan::AUX_COL_MAXVALUE, true, 1);
       curColumn.fFldColRelation = BULK_FLDCOL_COLUMN_DEFAULT;
       curJob.jobTableList[i].colList.push_back(curColumn);
       JobFieldRef fieldRef(BULK_FLDCOL_COLUMN_DEFAULT, curJob.jobTableList[i].colList.size() - 1);
@@ -539,6 +513,7 @@ int BulkLoad::preProcess(Job& job, int tableNo, std::shared_ptr<TableInfo>& tabl
   tableInfo->setImportDataMode(fImportDataMode);
   tableInfo->setTimeZone(fTimeZone);
   tableInfo->setJobUUID(fUUID);
+  tableInfo->setSkipRows(fSkipRows);
 
   // MCOL-4328 Get username gid and uid if they are set
   // We inject uid and gid into TableInfo and All ColumnInfo-s later.
@@ -555,14 +530,14 @@ int BulkLoad::preProcess(Job& job, int tableNo, std::shared_ptr<TableInfo>& tabl
   if (pwd)
     tableInfo->setUIDGID(pwd->pw_uid, pwd->pw_gid);
 
-  if (fMaxErrors != -1)
+  if (fMaxErrors != MAX_ERRORS_DEFAULT)
     tableInfo->setMaxErrorRows(fMaxErrors);
   else
     tableInfo->setMaxErrorRows(job.jobTableList[tableNo].maxErrNum);
 
   // @bug 3929: cpimport.bin error messaging using up too much memory.
   // Validate that max allowed error count is within valid range
-  long long maxErrNum = tableInfo->getMaxErrorRows();
+  int maxErrNum = tableInfo->getMaxErrorRows();
 
   if (maxErrNum > MAX_ALLOW_ERROR_COUNT)
   {
@@ -736,7 +711,8 @@ int BulkLoad::preProcess(Job& job, int tableNo, std::shared_ptr<TableInfo>& tabl
                                       tableInfo.get());
     // tableInfo->rbMetaWriter());
     else
-      info = new ColumnInfo(&fLog, i, job.jobTableList[tableNo].colList[i], pDBRootExtentTracker, tableInfo.get());
+      info = new ColumnInfo(&fLog, i, job.jobTableList[tableNo].colList[i], pDBRootExtentTracker,
+                            tableInfo.get());
 
     if (pwd)
       info->setUIDGID(pwd->pw_uid, pwd->pw_gid);
@@ -902,7 +878,8 @@ int BulkLoad::preProcessAutoInc(const std::string& fullTableName, ColumnInfo* co
 //    NO_ERROR if success
 //    other if fail
 //------------------------------------------------------------------------------
-int BulkLoad::preProcessHwmLbid(const ColumnInfo* info, int minWidth, uint32_t partition, uint16_t segment,
+int BulkLoad::preProcessHwmLbid(const ColumnInfo* info, int /*minWidth*/, uint32_t partition,
+                                uint16_t segment,
                                 HWM& hwm,                   // input/output
                                 BRM::LBID_t& lbid,          // output
                                 bool& bSkippedToNewExtent)  // output
@@ -1001,6 +978,11 @@ int BulkLoad::processJob()
     fEscapeChar = '\\';
   }
 
+  if (fSkipRows == 0)
+  {
+    fSkipRows = curJob.fSkipRows;
+  }
+
   // std::cout << "bulkload::fEnclosedByChar<" << fEnclosedByChar << '>' <<
   // std::endl << "bulkload::fEscapeChar<" << fEscapeChar << '>' << std::endl;
 
@@ -1040,11 +1022,13 @@ int BulkLoad::processJob()
   // Validate the existence of the import data files
   //--------------------------------------------------------------------------
   std::vector<std::shared_ptr<TableInfo>> tables;
+  tables.reserve(curJob.jobTableList.size());
 
   for (i = 0; i < curJob.jobTableList.size(); i++)
   {
-    std::shared_ptr<TableInfo> tableInfo(new TableInfo(&fLog, fTxnID, fProcessName, curJob.jobTableList[i].mapOid,
-                                         curJob.jobTableList[i].tblName, fKeepRbMetaFiles));
+    std::shared_ptr<TableInfo> tableInfo(new TableInfo(&fLog, fTxnID, fProcessName,
+                                                       curJob.jobTableList[i].mapOid,
+                                                       curJob.jobTableList[i].tblName, fKeepRbMetaFiles));
 
     if ((fBulkMode == BULK_MODE_REMOTE_SINGLE_SRC) || (fBulkMode == BULK_MODE_REMOTE_MULTIPLE_SRC))
       tableInfo->setBulkLoadMode(fBulkMode, fBRMRptFileName);
@@ -1384,7 +1368,6 @@ int BulkLoad::buildImportDataFileList(const std::string& location, const std::st
       fullPath = location;
       fullPath += token;
     }
-
 
     // If running mode2, then support a filename with wildcards
     if (fBulkMode == BULK_MODE_REMOTE_MULTIPLE_SRC)

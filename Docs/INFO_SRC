@@ -1,8 +1,8 @@
-commit: 1c4aed7c680c0402d6e97e097f03815c0e9bf4c5
-date: 2025-02-12 10:17:44 +0100
-build-date: 2025-02-12 10:13:27 +0000 
-short: 1c4aed7c680
-branch: HEAD
+commit: 46a8eb42a520193686d9a16d4cea4b3e002917e4
+date: 2026-05-24 11:53:55 +0200
+build-date: 2026-05-24 09:58:35 +0000 
+short: 46a8eb42
+branch: bb-11.8-release
 
 
-MariaDB source 11.8.1
+MariaDB source 11.8.8

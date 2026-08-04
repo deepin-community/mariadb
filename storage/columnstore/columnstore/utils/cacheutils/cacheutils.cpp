@@ -25,7 +25,7 @@
 #include <stdint.h>
 #include <sstream>
 #include <limits>
-//#define NDEBUG
+// #define NDEBUG
 #include <cassert>
 using namespace std;
 
@@ -54,7 +54,7 @@ namespace
 boost::mutex CacheOpsMutex;
 
 // This global is updated only w/ atomic ops
-volatile uint32_t MultiReturnCode;
+std::atomic<uint32_t> MultiReturnCode;
 
 int32_t extractRespCode(const ByteStream& bs)
 {
@@ -77,9 +77,7 @@ class CacheOpThread
   CacheOpThread(const string& svr, const ByteStream& outBs) : fServerName(svr), fOutBs(outBs)
   {
   }
-  ~CacheOpThread()
-  {
-  }
+  ~CacheOpThread() = default;
   void operator()()
   {
     struct timespec ts = {10, 0};
@@ -89,7 +87,7 @@ class CacheOpThread
     try
     {
       cl->write(fOutBs);
-      rc = extractRespCode(cl->read(&ts));
+      rc = extractRespCode(*cl->read(&ts));
     }
     catch (...)
     {
@@ -97,7 +95,10 @@ class CacheOpThread
     }
 
     if (rc != 0)
-      atomicops::atomicCAS<uint32_t>(&MultiReturnCode, 0, 1);
+    {
+      uint32_t expected = 0;
+      MultiReturnCode.compare_exchange_strong(expected, 1, std::memory_order_relaxed);
+    }
   }
 
  private:
@@ -125,7 +126,7 @@ int sendToAll(const ByteStream& outBs)
 
   thread_group tg;
   int rc = 0;
-  MultiReturnCode = 0;
+  MultiReturnCode.store(0, std::memory_order_relaxed);
 
   for (int i = 0; i < cnt; i++)
   {
@@ -136,7 +137,7 @@ int sendToAll(const ByteStream& outBs)
 
   tg.join_all();
 
-  if (MultiReturnCode != 0)
+  if (MultiReturnCode.load(std::memory_order_relaxed) != 0)
     rc = -1;
 
   return rc;
@@ -343,7 +344,7 @@ int purgePrimProcFdCache(const std::vector<BRM::FileInfo> files, const int pmId)
     oss << "PMS" << pmId;
     scoped_ptr<MessageQueueClient> cl(new MessageQueueClient(oss.str()));
     cl->write(bs);
-    rc = extractRespCode(cl->read(&ts));
+    rc = extractRespCode(*cl->read(&ts));
   }
   catch (...)
   {
@@ -353,4 +354,3 @@ int purgePrimProcFdCache(const std::vector<BRM::FileInfo> files, const int pmId)
   return rc;
 }
 }  // namespace cacheutils
-

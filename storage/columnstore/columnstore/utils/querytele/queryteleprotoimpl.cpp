@@ -23,12 +23,15 @@ using namespace std;
 #define BOOST_DISABLE_ASSERTS
 #include <boost/thread.hpp>
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsuggest-override"
 #include "thrift/transport/TSocket.h"
 #include "thrift/transport/TBufferTransports.h"
 namespace att = apache::thrift::transport;
 
 #include "thrift/protocol/TBinaryProtocol.h"
 namespace atp = apache::thrift::protocol;
+#pragma GCC diagnostic pop
 
 #include "atomicops.h"
 
@@ -55,7 +58,7 @@ TsTeleQueue<querytele::StepTele> stQueue;
 TsTeleQueue<querytele::QueryTele> qtQueue;
 TsTeleQueue<querytele::ImportTele> itQueue;
 
-volatile bool isInited = false;
+std::atomic<bool> isInited{false};
 boost::mutex initMux;
 
 std::shared_ptr<att::TSocket> fSocket;
@@ -92,8 +95,7 @@ string get_trace_file()
 void log_query(const querytele::QueryTele& qtdata)
 {
   ofstream trace(get_trace_file().c_str(), ios::out | ios::app);
-  trace << "Query," << qtdata.query_uuid << ","
-        << ",";  // skip step uuid
+  trace << "Query," << qtdata.query_uuid << "," << ",";  // skip step uuid
 
   if (qtdata.msg_type == querytele::QTType::QT_SUMMARY)
     trace << "SUMMARY,";
@@ -335,9 +337,7 @@ QueryTeleProtoImpl::QueryTeleProtoImpl(const QueryTeleServerParms& sp) : fServer
 
   boost::mutex::scoped_lock lk(initMux);
 
-  atomicops::atomicMb();
-
-  if (isInited)
+  if (isInited.load(std::memory_order_acquire))
     return;
 
   fSocket.reset(new att::TSocket(fServerParms.host, fServerParms.port));
@@ -346,8 +346,7 @@ QueryTeleProtoImpl::QueryTeleProtoImpl(const QueryTeleServerParms& sp) : fServer
 
   consThd = new boost::thread(&TeleConsumer);
 
-  atomicops::atomicMb();
-  isInited = true;
+  isInited.store(true, std::memory_order_release);
 }
 
 int QueryTeleProtoImpl::enqStepTele(const StepTele& stdata)

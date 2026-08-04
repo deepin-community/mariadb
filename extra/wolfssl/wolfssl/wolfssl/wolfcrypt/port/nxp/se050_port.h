@@ -1,12 +1,12 @@
 /* se050_port.h
  *
- * Copyright (C) 2006-2024 wolfSSL Inc.
+ * Copyright (C) 2006-2026 wolfSSL Inc.
  *
  * This file is part of wolfSSL.
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -49,6 +49,9 @@
     #define WOLFSSL_NOSHA512_256
     #endif
 #endif
+
+#undef  WOLFSSL_NO_HASH_RAW
+#define WOLFSSL_NO_HASH_RAW
 
 #ifdef __GNUC__
 #pragma GCC diagnostic pop
@@ -155,13 +158,14 @@ WOLFSSL_LOCAL void se050_aes_free(struct Aes* aes);
 struct WC_RNG;
 struct ecc_key;
 
+#ifdef HAVE_ECC
 WOLFSSL_LOCAL int se050_ecc_use_key_id(struct ecc_key* key, word32 keyId);
 WOLFSSL_LOCAL int se050_ecc_get_key_id(struct ecc_key* key, word32* keyId);
 WOLFSSL_LOCAL int se050_ecc_sign_hash_ex(const byte* in, word32 inLen,
-    mp_int* r, mp_int* s, byte* out, word32 *outLen, struct ecc_key* key);
+    MATH_INT_T* r, MATH_INT_T* s, byte* out, word32 *outLen, struct ecc_key* key);
 
 WOLFSSL_LOCAL int se050_ecc_verify_hash_ex(const byte* hash, word32 hashlen,
-    mp_int* r, mp_int* s, struct ecc_key* key, int* res);
+    MATH_INT_T* r, MATH_INT_T* s, struct ecc_key* key, int* res);
 
 WOLFSSL_LOCAL int se050_ecc_create_key(struct ecc_key* key, int curve_id,
     int keySize);

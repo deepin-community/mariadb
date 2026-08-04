@@ -35,7 +35,6 @@
 
 #pragma pack(push, 1)
 
-
 // from blocksize.h
 const int32_t DATA_BLOCK_SIZE = BLOCK_SIZE;
 
@@ -56,6 +55,10 @@ const int8_t COMPARE_NGE = (COMPARE_GE | COMPARE_NOT);  // 0x0e
 const int8_t COMPARE_LIKE = 0x10;
 const int8_t COMPARE_NLIKE = (COMPARE_LIKE | COMPARE_NOT);  // 0x18
 
+// Bitmask comparison: (value & mask) = mask
+// Used for Bloom filter style queries where we check if all bits in mask are set
+const int8_t COMPARE_BITMASK = 0x20;
+
 namespace primitives
 {
 using RIDType = uint16_t;
@@ -65,7 +68,7 @@ using utils::ConstString;
 class StringComparator : public datatypes::Charset
 {
  public:
-  StringComparator(const Charset& cs) : Charset(cs)
+  explicit StringComparator(const Charset& cs) : Charset(cs)
   {
   }
   bool op(int* error, uint8_t COP, const ConstString& str1, const ConstString& str2) const
@@ -74,7 +77,8 @@ class StringComparator : public datatypes::Charset
       return like(COP & COMPARE_NOT, str1, str2);
 
     if (COP == COMPARE_NULLEQ)
-      return str1.isNull() == str2.isNull(); // XXX: TODO: I do not know the logic here, so it is temporary solution.
+      return str1.isNull() ==
+             str2.isNull();  // XXX: TODO: I do not know the logic here, so it is temporary solution.
 
     int cmp = strnncollsp(str1, str2);
 
@@ -335,7 +339,7 @@ struct ColRequestHeaderDataType : public datatypes::Charset
   ColRequestHeaderDataType() : Charset(my_charset_bin), CompType(0), DataSize(0), DataType(0)
   {
   }
-  ColRequestHeaderDataType(const execplan::CalpontSystemCatalog::ColType& rhs)
+  explicit ColRequestHeaderDataType(const execplan::CalpontSystemCatalog::ColType& rhs)
    : Charset(rhs.charsetNumber)
    , CompType(rhs.compressionType)
    , DataSize(rhs.colWidth)
@@ -633,7 +637,7 @@ struct TokenByScanResultHeader
   uint16_t Pad1;
   uint32_t CacheIO;     // I/O count from buffer cache
   uint32_t PhysicalIO;  // Physical I/O count from disk
-};                      // what follows is NVALS Tokens or DataValues.
+};  // what follows is NVALS Tokens or DataValues.
 
 //      DICT_SIGNATURE
 
@@ -888,6 +892,5 @@ struct LbidAtVer
   uint64_t LBID;
   uint32_t Ver;
 };
-
 
 #pragma pack(pop)

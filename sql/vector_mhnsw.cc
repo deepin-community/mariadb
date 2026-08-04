@@ -1,5 +1,5 @@
 /*
-   Copyright (c) 2024, MariaDB plc
+   Copyright (c) 2024, 2025, MariaDB plc
 
    This program is free software; you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -95,19 +95,20 @@ struct FVector
     float scale=0, *v= (float *)src;
     size_t vec_len= src_len / sizeof(float);
     for (size_t i= 0; i < vec_len; i++)
-      if (std::abs(scale) < std::abs(get_float(v + i)))
-        scale= get_float(v + i);
+      scale= std::max(scale, std::abs(get_float(v + i)));
 
     FVector *vec= align_ptr(mem);
     vec->scale= scale ? scale/32767 : 1;
+    if (std::round(scale/vec->scale) > 32767)
+      vec->scale= std::nextafter(vec->scale, FLT_MAX);
     for (size_t i= 0; i < vec_len; i++)
       vec->dims[i] = static_cast<int16_t>(std::round(get_float(v + i) / vec->scale));
     vec->postprocess(vec_len);
     if (metric == COSINE)
     {
       if (vec->abs2 > 0.0f)
-        vec->scale/= std::sqrt(vec->abs2);
-      vec->abs2= 1.0f;
+        vec->scale/= std::sqrt(2*vec->abs2);
+      vec->abs2= 0.5f;
     }
     return vec;
   }
@@ -227,6 +228,59 @@ struct FVector
   {
     bzero(dims + vec_len, (MY_ALIGN(vec_len, NEON_dims) - vec_len) * 2);
   }
+#endif
+
+#ifdef POWER_IMPLEMENTATION
+  /************* POWERPC *****************************************************/
+  static constexpr size_t POWER_bytes= 128 / 8; // Assume 128-bit vector width
+  static constexpr size_t POWER_dims= POWER_bytes / sizeof(int16_t);
+
+  static float dot_product(const int16_t *v1, const int16_t *v2, size_t len)
+  {
+    // Using vector long long for int64_t accumulation
+    vector long long ll_sum= {0, 0};
+    // Round up to process full vector, including padding
+    size_t base= ((len + POWER_dims - 1) / POWER_dims) * POWER_dims;
+
+    #pragma GCC unroll 4
+    for (size_t i= 0; i < base; i+= POWER_dims)
+    {
+      vector short x= vec_ld(0, &v1[i]);
+      vector short y= vec_ld(0, &v2[i]);
+
+      // Vectorized multiplication using vec_mule() and vec_mulo()
+      vector int product_hi= vec_mule(x, y);
+      vector int product_lo= vec_mulo(x, y);
+
+      // Extend vector int to vector long long for accumulation
+      vector long long llhi1= vec_unpackh(product_hi);
+      vector long long llhi2= vec_unpackl(product_hi);
+      vector long long lllo1= vec_unpackh(product_lo);
+      vector long long lllo2= vec_unpackl(product_lo);
+
+      ll_sum+= llhi1 + llhi2 + lllo1 + lllo2;
+    }
+
+    return static_cast<float>(static_cast<int64_t>(ll_sum[0]) +
+                              static_cast<int64_t>(ll_sum[1]));
+  }
+
+  static size_t alloc_size(size_t n)
+  {
+    return alloc_header + MY_ALIGN(n * 2, POWER_bytes) + POWER_bytes - 1;
+  }
+
+  static FVector *align_ptr(void *ptr)
+  {
+    return (FVector*)(MY_ALIGN(((intptr)ptr) + alloc_header, POWER_bytes)
+                    - alloc_header);
+  }
+
+  void fix_tail(size_t vec_len)
+  {
+    bzero(dims + vec_len, (MY_ALIGN(vec_len, POWER_dims) - vec_len) * 2);
+  }
+#undef DEFAULT_IMPLEMENTATION
 #endif
 
   /************* no-SIMD default ******************************************/
@@ -596,8 +650,11 @@ int MHNSW_Trx::do_savepoint_rollback(THD *thd, void *)
   return 0;
 }
 
-int MHNSW_Trx::do_rollback(THD *thd, bool)
+int MHNSW_Trx::do_rollback(THD *thd, bool all)
 {
+  if (!all && thd_test_options(thd, OPTION_NOT_AUTOCOMMIT | OPTION_BEGIN))
+    return do_savepoint_rollback(thd, nullptr);
+
   MHNSW_Trx *trx_next;
   for (auto trx= static_cast<MHNSW_Trx*>(thd_get_ha_data(thd, &tp));
        trx; trx= trx_next)
@@ -609,8 +666,11 @@ int MHNSW_Trx::do_rollback(THD *thd, bool)
   return 0;
 }
 
-int MHNSW_Trx::do_commit(THD *thd, bool)
+int MHNSW_Trx::do_commit(THD *thd, bool all)
 {
+  if (!all && thd_test_options(thd, OPTION_NOT_AUTOCOMMIT | OPTION_BEGIN))
+    return 0;
+
   MHNSW_Trx *trx_next;
   for (auto trx= static_cast<MHNSW_Trx*>(thd_get_ha_data(thd, &tp));
        trx; trx= trx_next)
@@ -680,8 +740,9 @@ MHNSW_Trx *MHNSW_Trx::get_from_thd(TABLE *table, bool for_update)
     thd_set_ha_data(thd, &tp, trx);
     if (!trx->next)
     {
-      bool all= thd_test_options(thd, OPTION_NOT_AUTOCOMMIT | OPTION_BEGIN);
-      trans_register_ha(thd, all, &tp, 0);
+      if (thd_test_options(thd, OPTION_NOT_AUTOCOMMIT | OPTION_BEGIN))
+        trans_register_ha(thd, true, &tp, 0);
+      trans_register_ha(thd, false, &tp, 0);
     }
   }
   trx->refcnt++;
@@ -701,6 +762,8 @@ MHNSW_Share *MHNSW_Share::get_from_share(TABLE_SHARE *share, TABLE *table)
   }
   if (ctx)
     ctx->refcnt++;
+  if (table) // hijack TABLE::used_stat_records
+    table->hlindex->used_stat_records= ctx->node_cache.size();
   share->unlock_share();
   return ctx;
 }
@@ -1092,8 +1155,9 @@ static int search_layer(MHNSW_Share *ctx, TABLE *graph, const FVector *target,
 
   // WARNING! heuristic here
   const double est_heuristic= 8 * std::sqrt(ctx->max_neighbors(layer));
-  const uint est_size= static_cast<uint>(est_heuristic * std::pow(ef, ctx->ef_power));
-  VisitedSet visited(root, target, est_size);
+  double est_size= est_heuristic * std::pow(ef, ctx->ef_power);
+  set_if_smaller(est_size, graph->used_stat_records/1.3);
+  VisitedSet visited(root, target, static_cast<uint>(est_size));
 
   candidates.init(max_ef, false, Visited::cmp);
   best.init(ef, true, Visited::cmp);
@@ -1161,9 +1225,9 @@ static int search_layer(MHNSW_Share *ctx, TABLE *graph, const FVector *target,
     }
   }
   set_if_bigger(ctx->diameter, max_distance); // not atomic, but it's ok
-  if (ef > 1 && visited.count*2 > est_size)
+  if (ef > 1 && visited.count > est_size)
   {
-    double ef_power= std::log(visited.count*2/est_heuristic) / std::log(ef);
+    double ef_power= std::log(visited.count/est_heuristic) / std::log(ef);
     set_if_bigger(ctx->ef_power, ef_power); // not atomic, but it's ok
   }
 
@@ -1397,7 +1461,7 @@ int mhnsw_read_next(TABLE *table)
       result->found.links[i]= node;
     }
     ctx->release(false, table->s);      // release shared ctx
-    result->ctx= trx;                   // replace it with trx
+    result->ctx= trx->dup(false);       // replace it with trx
     result->ctx_version= trx->version;
     std::swap(trx, ctx);        // free shared ctx in this scope, keep trx
   }
@@ -1490,14 +1554,21 @@ int mhnsw_delete_all(TABLE *table, KEY *keyinfo, bool truncate)
   if (!MHNSW_Share::acquire(&ctx, table, true))
   {
     ctx->reset(table->s);
-    ctx->release(table);
   }
 
+  ctx->release(table);
   return 0;
 }
 
 const LEX_CSTRING mhnsw_hlindex_table_def(THD *thd, uint ref_length)
 {
+  constexpr int max_ref_length= 256; // arbitrary limit < max key length
+  if (ref_length > max_ref_length)
+  {
+    my_printf_error(ER_TOO_LONG_KEY, "Primary key was too long for vector "
+                    "indexes, max length is %d bytes", MYF(0), max_ref_length);
+    return { nullptr, 0 };
+  }
   const char templ[]="CREATE TABLE i (                   "
                      "  layer tinyint not null,          "
                      "  tref varbinary(%u),              "

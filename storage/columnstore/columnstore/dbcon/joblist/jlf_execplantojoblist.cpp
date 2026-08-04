@@ -29,6 +29,7 @@
 #include <map>
 #include <climits>
 #include <cmath>
+#include "mcs_datatype.h"
 using namespace std;
 
 #include <boost/shared_ptr.hpp>
@@ -306,14 +307,10 @@ void convertValueNum(const string& str, const CalpontSystemCatalog::ColType& ct,
     case CalpontSystemCatalog::USMALLINT: v = boost::any_cast<uint16_t>(anyVal); break;
 
     case CalpontSystemCatalog::MEDINT:
-    case CalpontSystemCatalog::INT:
-      v = boost::any_cast<int32_t>(anyVal);
-      break;
+    case CalpontSystemCatalog::INT: v = boost::any_cast<int32_t>(anyVal); break;
 
     case CalpontSystemCatalog::UMEDINT:
-    case CalpontSystemCatalog::UINT:
-      v = boost::any_cast<uint32_t>(anyVal);
-      break;
+    case CalpontSystemCatalog::UINT: v = boost::any_cast<uint32_t>(anyVal); break;
 
     case CalpontSystemCatalog::BIGINT: v = boost::any_cast<long long>(anyVal); break;
 
@@ -772,7 +769,6 @@ const JobStepVector doColFilter(const SimpleColumn* sc1, const SimpleColumn* sc2
       // data list for column 1 step 1 (pcolstep) output
       AnyDataListSPtr spdl11(new AnyDataList());
 
-
       JobStepAssociation outJs1;
       outJs1.outAdd(spdl11);
       pcs1->outputAssociation(outJs1);
@@ -832,7 +828,6 @@ const JobStepVector doColFilter(const SimpleColumn* sc1, const SimpleColumn* sc2
       // extra steps for string column greater than eight bytes -- from token to string
       // data list for column 1 step 1 (pcolstep) output
       AnyDataListSPtr spdl11(new AnyDataList());
-
 
       JobStepAssociation outJs1;
       outJs1.outAdd(spdl11);
@@ -1508,6 +1503,7 @@ const JobStepVector doSimpleFilter(SimpleFilter* sf, JobInfo& jobInfo)
     const ConstantColumn* cc = static_cast<const ConstantColumn*>(rhs);
     string alias(extractTableAlias(sc));
     string view(sc->viewName());
+    execplan::Partitions partitions(sc->partitions());
     string schema(sc->schemaName());
     tbl_oid = tableOid(sc, jobInfo.csc);
 
@@ -1520,7 +1516,7 @@ const JobStepVector doSimpleFilter(SimpleFilter* sf, JobInfo& jobInfo)
     {
       // bug 3749, mark outer join table with isNull filter
       if (cc->isNull() && (opis == *sop || opisnull == *sop))
-        jobInfo.tableHasIsNull.insert(getTableKey(jobInfo, tbl_oid, alias, "", view));
+        jobInfo.tableHasIsNull.insert(getTableKey(jobInfo, tbl_oid, alias, "", view, partitions));
 
       return doExpressionFilter(sf, jobInfo);
     }
@@ -1814,7 +1810,8 @@ const JobStepVector doSimpleFilter(SimpleFilter* sf, JobInfo& jobInfo)
         }
 
         if (cc->isNull() && (opis == *sop || opisnull == *sop))
-          jobInfo.tableHasIsNull.insert(getTableKey(jobInfo, tbl_oid, alias, sc->schemaName(), view));
+          jobInfo.tableHasIsNull.insert(
+              getTableKey(jobInfo, tbl_oid, alias, sc->schemaName(), view, sc->partitions()));
       }
       else
       {
@@ -1916,6 +1913,98 @@ const JobStepVector doSimpleFilter(SimpleFilter* sf, JobInfo& jobInfo)
 
     if (jsv.empty())
       throw runtime_error("Unhandled SimpleFilter");
+  }
+  // Handle bitmask pattern: (col & mask) = mask or mask = (col & mask)
+  // This allows bitwise AND filters to be pushed down as primitive filters
+  else if ((lhsType == FUNCTIONCOLUMN || rhsType == FUNCTIONCOLUMN) && opeq == *sop)
+  {
+    // Normalize: fc is the FunctionColumn, cc is the ConstantColumn on the other side
+    const FunctionColumn* fc = dynamic_cast<const FunctionColumn*>(lhsType == FUNCTIONCOLUMN ? lhs : rhs);
+    const ConstantColumn* cc = dynamic_cast<const ConstantColumn*>(lhsType == FUNCTIONCOLUMN ? rhs : lhs);
+    bool handled = false;
+
+    // Check if this is a bitwise AND function with a SimpleColumn and ConstantColumn
+    // Supports: (col & mask) = mask, (mask & col) = mask, mask = (col & mask), mask = (mask & col)
+    if (cc && fc && fc->functionName() == "&" && fc->functionParms().size() == 2)
+    {
+      const auto& parms = fc->functionParms();
+
+      // Extract SimpleColumn and ConstantColumn from either argument order
+      auto extractBitmaskArgs = [](const funcexp::FunctionParm& p)
+          -> std::pair<const SimpleColumn*, const ConstantColumn*> {
+        if (auto sc = dynamic_cast<const SimpleColumn*>(p[0]->data()))
+          if (auto cc = dynamic_cast<const ConstantColumn*>(p[1]->data()))
+            return {sc, cc};
+        if (auto sc = dynamic_cast<const SimpleColumn*>(p[1]->data()))
+          if (auto cc = dynamic_cast<const ConstantColumn*>(p[0]->data()))
+            return {sc, cc};
+        return {nullptr, nullptr};
+      };
+
+      auto [sc, maskCC] = extractBitmaskArgs(parms);
+
+      if (sc && maskCC && !sc->schemaName().empty() && sc->isColumnStore())
+      {
+        std::string maskStr = maskCC->constval().safeString("");
+        std::string rhsStr = cc->constval().safeString("");
+
+        if (maskStr == rhsStr)
+        {
+          CalpontSystemCatalog::OID tbl_oid = tableOid(sc, jobInfo.csc);
+          CalpontSystemCatalog::ColType ct = sc->colType();
+
+          if (!sc->schemaName().empty() && sc->isColumnStore())
+          {
+            ct = jobInfo.csc->colType(sc->oid());
+            ct.charsetNumber = sc->colType().charsetNumber;
+          }
+
+          // Only for integer types
+          if (datatypes::isInteger(ct.colDataType))
+          {
+            string alias(extractTableAlias(sc));
+            string view(sc->viewName());
+
+            pColStep* pcs = new pColStep(sc->oid(), tbl_oid, ct, jobInfo);
+            pcs->alias(alias);
+            pcs->view(view);
+            pcs->name(sc->columnName());
+            pcs->schema(sc->schemaName());
+            pcs->cardinality(sf->cardinality());
+
+            int64_t maskValue = 0;
+            try
+            {
+              // Use stoull for unsigned values, then cast to int64_t
+              // This handles values > INT64_MAX correctly
+              maskValue = static_cast<int64_t>(std::stoull(maskStr));
+            }
+            catch (...)
+            {
+              delete pcs;
+              jsv = doExpressionFilter(sf, jobInfo);
+              return jsv;
+            }
+
+            pcs->addFilter(COMPARE_BITMASK, maskValue, 0);
+
+            SJSTEP sjstep;
+            sjstep.reset(pcs);
+            jsv.push_back(sjstep);
+
+            pcs->addFilter(sf);
+
+            TupleInfo ti(setTupleInfo(ct, sc->oid(), jobInfo, tbl_oid, sc, alias));
+            pcs->tupleId(ti.key);
+
+            handled = true;
+          }
+        }
+      }
+    }
+
+    if (!handled)
+      jsv = doExpressionFilter(sf, jobInfo);
   }
   else if (lhsType == ARITHMETICCOLUMN || rhsType == ARITHMETICCOLUMN || lhsType == FUNCTIONCOLUMN ||
            rhsType == FUNCTIONCOLUMN)
@@ -2044,11 +2133,11 @@ const JobStepVector doOuterJoinOnFilter(OuterJoinOnFilter* oj, JobInfo& jobInfo)
         // @bug3037, workaround on join order, wish this can be corrected soon,
         // cascade outer table attribute.
         CalpontSystemCatalog::OID tableOid1 = tableOid(sc1, jobInfo.csc);
-        uint64_t tid1 =
-            getTableKey(jobInfo, tableOid1, sc1->tableAlias(), sc1->schemaName(), sc1->viewName());
+        uint64_t tid1 = getTableKey(jobInfo, tableOid1, sc1->tableAlias(), sc1->schemaName(), sc1->viewName(),
+                                    sc1->partitions());
         CalpontSystemCatalog::OID tableOid2 = tableOid(sc2, jobInfo.csc);
-        uint64_t tid2 =
-            getTableKey(jobInfo, tableOid2, sc2->tableAlias(), sc2->schemaName(), sc2->viewName());
+        uint64_t tid2 = getTableKey(jobInfo, tableOid2, sc2->tableAlias(), sc2->schemaName(), sc2->viewName(),
+                                    sc2->partitions());
 
         if (tablesInOuter.find(tid1) != tablesInOuter.end())
           sc1->returnAll(true);
@@ -2195,7 +2284,8 @@ const JobStepVector doOuterJoinOnFilter(OuterJoinOnFilter* oj, JobInfo& jobInfo)
         if (sc != NULL)
         {
           CalpontSystemCatalog::OID tblOid = tableOid(sc, jobInfo.csc);
-          uint64_t tid = getTableKey(jobInfo, tblOid, sc->tableAlias(), sc->schemaName(), sc->viewName());
+          uint64_t tid = getTableKey(jobInfo, tblOid, sc->tableAlias(), sc->schemaName(), sc->viewName(),
+                                     sc->partitions());
 
           // skip outer table filters or table not directly involved in the outer join
           if (tablesInOuter.find(tid) != tablesInOuter.end() || tablesInJoin.find(tid) == tablesInJoin.end())
@@ -2426,7 +2516,7 @@ bool tryCombineDictionary(JobStepVector& jsv1, JobStepVector& jsv2, int8_t bop)
   return false;
 }
 
-bool tryCombineDictionaryScan(JobStepVector& jsv1, JobStepVector& jsv2, int8_t bop)
+bool tryCombineDictionaryScan(JobStepVector& /*jsv1*/, JobStepVector& /*jsv2*/, int8_t /*bop*/)
 {
 // disable dictionary scan -- bug3321
 #if 0
@@ -3347,11 +3437,59 @@ namespace joblist
     {
       /*doAND(jsv, jobInfo)*/;
 
-      if (n->left())
-        walkTree(n->left(), jobInfo);
+      // Reorder AND filters: process cheaper filters first
+      // This helps when combining expensive filters (LIKE '%...%') with cheap filters (bitmask)
+      // Heuristic: LIKE on TEXT/BLOB is expensive, bitmask primitive filters are cheap
 
-      if (n->right())
-        walkTree(n->right(), jobInfo);
+      // Check if FunctionColumn is a bitmask pattern: (col & const) or (const & col)
+      auto isBitmaskPattern = [](const FunctionColumn* fc) -> bool {
+        if (!fc || fc->functionName() != "&" || fc->functionParms().size() != 2)
+          return false;
+        const auto& p = fc->functionParms();
+        bool hasSimpleCol = dynamic_cast<const SimpleColumn*>(p[0]->data()) ||
+                            dynamic_cast<const SimpleColumn*>(p[1]->data());
+        bool hasConst = dynamic_cast<const ConstantColumn*>(p[0]->data()) ||
+                        dynamic_cast<const ConstantColumn*>(p[1]->data());
+        return hasSimpleCol && hasConst;
+      };
+
+      auto estimateCost = [&isBitmaskPattern](const ParseTree* pt) -> int {
+        if (!pt || !pt->data())
+          return 0;
+        TreeNode* data = pt->data();
+        const SimpleFilter* sf = dynamic_cast<const SimpleFilter*>(data);
+        if (sf)
+        {
+          const SOP& op = sf->op();
+          // LIKE is expensive
+          if (op && (op->op() == OP_LIKE || op->op() == OP_NOTLIKE))
+            return 1000;
+          // Check for bitmask pattern: (col & mask) = mask (pushdown to primitive filter)
+          const FunctionColumn* fcLhs = dynamic_cast<const FunctionColumn*>(sf->lhs());
+          const FunctionColumn* fcRhs = dynamic_cast<const FunctionColumn*>(sf->rhs());
+          if (isBitmaskPattern(fcLhs) || isBitmaskPattern(fcRhs))
+            return 10;  // Bitmask primitive filter is cheap
+        }
+        return 100;  // Default cost
+      };
+
+      int leftCost = estimateCost(n->left());
+      int rightCost = estimateCost(n->right());
+
+      if (leftCost <= rightCost)
+      {
+        if (n->left())
+          walkTree(n->left(), jobInfo);
+        if (n->right())
+          walkTree(n->right(), jobInfo);
+      }
+      else
+      {
+        if (n->right())
+          walkTree(n->right(), jobInfo);
+        if (n->left())
+          walkTree(n->left(), jobInfo);
+      }
     }
     else if (*op == opOR || *op == opor)
     {

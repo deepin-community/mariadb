@@ -654,18 +654,18 @@ void ColumnCommand::fillInPrimitiveMessageHeader(const int8_t outputType, const 
 }
 
 /* Assumes OT_DATAVALUE */
-void ColumnCommand::projectResult()
+void ColumnCommand::projectResult(messageqcpp::SBS& bs)
 {
   auto nvals = outMsg->NVALS;
   if (primMsg->NVALS != nvals || nvals != bpp->ridCount)
   {
     ostringstream os;
     BRM::DBRM brm;
-    BRM::OID_t oid;
-    uint16_t l_dbroot;
-    uint32_t partNum;
-    uint16_t segNum;
-    uint32_t fbo;
+    BRM::OID_t oid = 0;
+    uint16_t l_dbroot = 0;
+    uint32_t partNum = 0;
+    uint16_t segNum = 0;
+    uint32_t fbo = 0;
     brm.lookupLocal(lbid, 0, false, oid, l_dbroot, partNum, segNum, fbo);
 
     os << __FILE__ << " error on projection for oid " << oid << " lbid " << lbid;
@@ -687,8 +687,8 @@ void ColumnCommand::projectResult()
   idbassert(primMsg->NVALS == nvals);
   idbassert(bpp->ridCount == nvals);
   uint32_t valuesByteSize = nvals * colType.colWidth;
-  *bpp->serialized << valuesByteSize;
-  bpp->serialized->append(primitives::getFirstValueArrayPosition(outMsg), valuesByteSize);
+  *bs << valuesByteSize;
+  bs->append(primitives::getFirstValueArrayPosition(outMsg), valuesByteSize);
 }
 
 void ColumnCommand::removeRowsFromRowGroup(RowGroup& rg)
@@ -770,11 +770,11 @@ void ColumnCommand::_projectResultRG(RowGroup& rg, uint32_t pos)
   {
     ostringstream os;
     BRM::DBRM brm;
-    BRM::OID_t oid;
-    uint16_t dbroot;
-    uint32_t partNum;
-    uint16_t segNum;
-    uint32_t fbo;
+    BRM::OID_t oid = 0;
+    uint16_t dbroot = 0;
+    uint32_t partNum = 0;
+    uint16_t segNum = 0;
+    uint32_t fbo = 0;
     brm.lookupLocal(lbid, 0, false, oid, dbroot, partNum, segNum, fbo);
 
     os << __FILE__ << " error on projectResultRG for oid " << oid << " lbid " << lbid;
@@ -815,19 +815,19 @@ void ColumnCommand::projectResultRG(RowGroup& rg, uint32_t pos)
   }
 }
 
-void ColumnCommand::project()
+void ColumnCommand::project(messageqcpp::SBS& bs)
 {
   /* bpp->ridCount == 0 would signify a scan operation */
   if (bpp->ridCount == 0)
   {
-    *bpp->serialized << (uint32_t)0;
+    *bs << (uint32_t)0;
     blockCount += colType.colWidth;
     return;
   }
 
   makeStepMsg();
   issuePrimitive();
-  projectResult();
+  projectResult(bs);
 }
 
 void ColumnCommand::projectIntoRowGroup(RowGroup& rg, uint32_t pos)
@@ -953,6 +953,12 @@ void ColumnCommand::enableFilters()
 void ColumnCommand::getLBIDList(uint32_t loopCount, vector<int64_t>* lbids)
 {
   int64_t firstLBID = lbid, lastLBID = firstLBID + (loopCount * colType.colWidth) - 1, i;
+
+  // Reserve space for all LBIDs we'll add
+  size_t lbidCount = (loopCount * colType.colWidth);
+  if (hasAuxCol_)
+    lbidCount += (loopCount * execplan::AUX_COL_WIDTH);
+  lbids->reserve(lbids->size() + lbidCount);
 
   for (i = firstLBID; i <= lastLBID; i++)
     lbids->push_back(i);

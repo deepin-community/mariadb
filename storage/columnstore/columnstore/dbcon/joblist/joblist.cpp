@@ -74,7 +74,7 @@ struct JSJoiner
 };
 
 JobList::JobList(bool isEM)
- : fIsRunning(false), fIsExeMgr(isEM), fPmsConnected(0), projectingTableOID(0), fAborted(0), fPriority(50)
+ : fIsRunning(false), fIsExeMgr(isEM), fPmsConnected(0), projectingTableOID(0), fAborted{0}, fPriority(50)
 {
 }
 
@@ -421,25 +421,12 @@ void JobList::querySummary(bool extendedStats)
 
   try
   {
-    // bug3438, print subquery info prior to outer query
-    for (vector<SJLP>::iterator i = subqueryJoblists.begin(); i != subqueryJoblists.end(); i++)
-    {
-      i->get()->querySummary(extendedStats);
-      fStats += i->get()->queryStats();
-      fExtendedInfo += i->get()->extendedInfo();
-      fMiniInfo += i->get()->miniInfo();
-    }
-
-    JobStepVector::const_iterator qIter = fQuery.begin();
-    JobStepVector::const_iterator qEnd = fQuery.end();
-    JobStep* js;
-
     //
     //...Add up the I/O and msg counts for the query job steps
     //
-    while (qIter != qEnd)
+    for (auto iter = fQuery.rbegin(); iter != fQuery.rend(); ++iter)
     {
-      js = qIter->get();
+      auto* js = iter->get();
 
       fStats.fPhyIO += js->phyIOCount();
       fStats.fCacheIO += js->cacheIOCount();
@@ -488,19 +475,14 @@ void JobList::querySummary(bool extendedStats)
         fExtendedInfo += ei;
         fMiniInfo += js->miniInfo() + "\n";
       }
-
-      ++qIter;
     }
-
-    JobStepVector::const_iterator pIter = fProject.begin();
-    JobStepVector::const_iterator pEnd = fProject.end();
 
     //
     //...Add up the I/O and msg counts for the projection job steps
     //
-    while (pIter != pEnd)
+    for (auto iter = fProject.rbegin(); iter != fProject.rend(); ++iter)
     {
-      js = pIter->get();
+      auto* js = iter->get();
 
       fStats.fPhyIO += js->phyIOCount();
       fStats.fCacheIO += js->cacheIOCount();
@@ -527,7 +509,6 @@ void JobList::querySummary(bool extendedStats)
         skipCnt = (dynamic_cast<BatchPrimitive*>(js))->blksSkipped();
 
       fStats.fCPBlocksSkipped += skipCnt;
-      ++pIter;
     }
 
     if ((!fProject.empty()) && extendedStats)
@@ -536,7 +517,7 @@ void JobList::querySummary(bool extendedStats)
 
       while (dsi != fDeliveredTables.end())
       {
-        js = dynamic_cast<JobStep*>(dsi->second.get());
+        auto js = dynamic_cast<JobStep*>(dsi->second.get());
         string ei;
         int max = 0;
         ei = js->extendedInfo();
@@ -552,6 +533,14 @@ void JobList::querySummary(bool extendedStats)
 
         ++dsi;
       }
+    }
+    // bug3438, print subquery info prior to outer query
+    for (auto i = subqueryJoblists.rbegin(); i != subqueryJoblists.rend(); i++)
+    {
+      i->get()->querySummary(extendedStats);
+      fStats += i->get()->queryStats();
+      fExtendedInfo += i->get()->extendedInfo();
+      fMiniInfo += i->get()->miniInfo();
     }
   }
   catch (exception& ex)
@@ -569,7 +558,7 @@ void JobList::querySummary(bool extendedStats)
 }
 
 // @bug 828. Added additional information to the graph at the end of execution
-void JobList::graph(uint32_t sessionID)
+void JobList::graph(uint32_t /*sessionID*/)
 {
   // Graphic view draw
   auto jsrname = jlf_graphics::generateDotFileName("jobstep_results.");
@@ -626,7 +615,8 @@ void JobList::abort()
   uint32_t i;
 
   // If we're not currently aborting, then start aborting...
-  if (atomicops::atomicCAS<uint32_t>(&fAborted, 0, 1))
+  uint32_t expected = 0;
+  if (fAborted.compare_exchange_strong(expected, 1, std::memory_order_relaxed))
   {
     for (i = 0; i < fQuery.size(); i++)
       fQuery[i]->abort();
@@ -639,7 +629,8 @@ void JobList::abort()
 void JobList::abortOnLimit(JobStep* js)
 {
   // If we're not currently aborting, then start aborting...
-  if (atomicops::atomicCAS<uint32_t>(&fAborted, 0, 1))
+  uint32_t expected = 0;
+  if (fAborted.compare_exchange_strong(expected, 1, std::memory_order_relaxed))
   {
     // @bug4848, enhance and unify limit handling.
     for (uint32_t i = 0; i < fQuery.size(); i++)
@@ -680,7 +671,7 @@ TupleJobList::~TupleJobList()
 
 void TupleJobList::abort()
 {
-  if (fAborted == 0 && fIsRunning)
+  if (fAborted.load() == 0 && fIsRunning)
   {
     JobList::abort();
     messageqcpp::ByteStream bs;

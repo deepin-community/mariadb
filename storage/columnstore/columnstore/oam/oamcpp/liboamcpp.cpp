@@ -53,7 +53,7 @@
 
 #if defined(__GNUC__)
 #include <string>
-static const std::string optim(
+[[maybe_unused]] static const std::string optim(
     "Build is "
 #if !defined(__OPTIMIZE__)
     "NOT "
@@ -79,7 +79,7 @@ uint32_t ctrlc = 0;
 // Signal handler to catch Control-C signal to terminate the process
 // while waiting for a shutdown or suspend action
 //------------------------------------------------------------------------------
-void handleControlC(int i)
+void handleControlC(int /*i*/)
 {
   std::cout << "Received Control-C to terminate the command..." << std::endl;
   ctrlc = 1;
@@ -684,11 +684,13 @@ void Oam::getPmDbrootConfig(const int pmid, DBRootConfigList& dbrootconfiglist)
  * Get DBRoot - PM Config data
  *
  ********************************************************************/
-void Oam::getDbrootPmConfig(const int dbrootid, int& pmid)
+void Oam::getDbrootPmConfig(const int dbrootid, set<int>& pmids)
 {
   SystemModuleTypeConfig systemmoduletypeconfig;
   ModuleTypeConfig moduletypeconfig;
   ModuleConfig moduleconfig;
+
+  pmids.clear();
 
   try
   {
@@ -716,12 +718,15 @@ void Oam::getDbrootPmConfig(const int dbrootid, int& pmid)
           {
             if (*pt1 == dbrootid)
             {
-              pmid = (*pt).DeviceID;
-              return;
+              pmids.insert((*pt).DeviceID);
             }
           }
         }
       }
+    }
+    if (!pmids.empty())
+    {
+      return;
     }
 
     // dbrootid not found, return with error

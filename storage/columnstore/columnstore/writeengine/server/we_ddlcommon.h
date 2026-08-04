@@ -61,6 +61,7 @@ struct DDLColumn
   execplan::CalpontSystemCatalog::OID oid;
   execplan::CalpontSystemCatalog::ColType colType;
   execplan::CalpontSystemCatalog::TableColName tableColName;
+  DDLColumn() : oid(0) {}
 };
 
 typedef std::vector<DDLColumn> ColumnList;
@@ -178,7 +179,8 @@ inline int convertDataType(int dataType)
 
     case ddlpackage::DDL_BLOB: calpontDataType = execplan::CalpontSystemCatalog::BLOB; break;
 
-    case ddlpackage::DDL_TEXT: calpontDataType = execplan::CalpontSystemCatalog::TEXT; break;
+    case ddlpackage::DDL_TEXT:
+    case ddlpackage::DDL_JSON: calpontDataType = execplan::CalpontSystemCatalog::TEXT; break;
 
     case ddlpackage::DDL_UNSIGNED_TINYINT: calpontDataType = execplan::CalpontSystemCatalog::UTINYINT; break;
 

@@ -25,16 +25,14 @@
 #include <string>
 #include <iostream>
 #include <stack>
-#include <tr1/unordered_map>
 #include <fstream>
 #include <sstream>
 #include <cerrno>
 #include <cstring>
 #include <regex>
-#include <tr1/unordered_set>
+#include <unordered.h>
 #include <utility>
 #include <cassert>
-using namespace std;
 
 #include <boost/shared_ptr.hpp>
 #include <boost/tokenizer.hpp>
@@ -81,6 +79,7 @@ using namespace execplan;
 
 #include "resourcemanager.h"
 using namespace joblist;
+using namespace std;
 
 namespace
 {
@@ -126,7 +125,7 @@ CalpontSystemCatalog::ColDataType convertDataType(const ddlpackage::ColumnType& 
   const datatypes::TypeHandler* h = datatypes::TypeHandler::find_by_ddltype(ct);
   if (!h)
   {
-    throw runtime_error("Unsupported datatype!");
+    throw runtime_error("Unsupported datatype to convert from!");
     return CalpontSystemCatalog::UNDEFINED;
   }
   return h->code();
@@ -751,7 +750,7 @@ bool anyNullInTheColumn(THD* thd, string& schema, string& table, string& columnN
   }
 }
 
-int ProcessDDLStatement(string& ddlStatement, string& schema, const string& table, int sessionID,
+int ProcessDDLStatement(string& ddlStatement, string& schema, const string& /*table*/, int sessionID,
                         string& emsg, int compressionTypeIn = 2, bool isAnyAutoincreCol = false,
                         int64_t nextvalue = 1, std::string autoiColName = "",
                         const CHARSET_INFO* default_table_charset = NULL)
@@ -765,9 +764,10 @@ int ProcessDDLStatement(string& ddlStatement, string& schema, const string& tabl
   parser.setDefaultSchema(schema);
   parser.setDefaultCharset(default_table_charset);
   int rc = 0;
-  parser.Parse(ddlStatement.c_str());
+  parser.Parse(ddlStatement.c_str(), thd->get_utf8_flag());
 
-  if (get_fe_conn_info_ptr() == NULL) {
+  if (get_fe_conn_info_ptr() == NULL)
+  {
     set_fe_conn_info_ptr((void*)new cal_connection_info());
     thd_set_ha_data(thd, mcs_hton, get_fe_conn_info_ptr());
   }
@@ -822,10 +822,11 @@ int ProcessDDLStatement(string& ddlStatement, string& schema, const string& tabl
 
         if (createTable->fTableDef->fColumns[i]->fConstraints.size() > 0)
         {
-          // support default value and NOT NULL constraint
+          // support default value, JSON validation and NOT NULL constraint
           for (uint32_t j = 0; j < createTable->fTableDef->fColumns[i]->fConstraints.size(); j++)
           {
-            if (createTable->fTableDef->fColumns[i]->fConstraints[j]->fConstraintType != DDL_NOT_NULL)
+            auto ctype = createTable->fTableDef->fColumns[i]->fConstraints[j]->fConstraintType;
+            if (ctype != DDL_NOT_NULL && ctype != DDL_VALIDATE_JSON)
             {
               rc = 1;
               thd->get_stmt_da()->set_overwrite_status(true);
@@ -866,12 +867,14 @@ int ProcessDDLStatement(string& ddlStatement, string& schema, const string& tabl
           return rc;
         }
 
+#if MYSQL_VERSION_ID < 110400
         // For TIMESTAMP, if no constraint is given, default to NOT NULL
         if (createTable->fTableDef->fColumns[i]->fType->fType == ddlpackage::DDL_TIMESTAMP &&
             createTable->fTableDef->fColumns[i]->fConstraints.empty())
         {
           createTable->fTableDef->fColumns[i]->fConstraints.push_back(new ColumnConstraintDef(DDL_NOT_NULL));
         }
+#endif
 
         if (createTable->fTableDef->fColumns[i]->fDefaultValue)
         {
@@ -1064,12 +1067,11 @@ int ProcessDDLStatement(string& ddlStatement, string& schema, const string& tabl
           }
         }
 
-
-         bool isAutoIncrementColumn =
-                  default_table_charset ? datatypes::CollationAwareComparator(default_table_charset)(
-                                              autoiColName, createTable->fTableDef->fColumns[i]->fName)
-                                        : datatypes::ASCIIStringCaseInsensetiveEquals(
-                                              autoiColName, createTable->fTableDef->fColumns[i]->fName);
+        bool isAutoIncrementColumn = default_table_charset
+                                         ? datatypes::CollationAwareComparator(default_table_charset)(
+                                               autoiColName, createTable->fTableDef->fColumns[i]->fName)
+                                         : datatypes::ASCIIStringCaseInsensetiveEquals(
+                                               autoiColName, createTable->fTableDef->fColumns[i]->fName);
 
         if (!autoIncre && isAnyAutoincreCol && isAutoIncrementColumn)
         {
@@ -1225,7 +1227,8 @@ int ProcessDDLStatement(string& ddlStatement, string& schema, const string& tabl
             // support default value and NOT NULL constraint
             for (uint32_t j = 0; j < addColumnPtr->fColumnDef->fConstraints.size(); j++)
             {
-              if (addColumnPtr->fColumnDef->fConstraints[j]->fConstraintType != DDL_NOT_NULL)
+              auto ctype = addColumnPtr->fColumnDef->fConstraints[j]->fConstraintType;
+              if (ctype != DDL_NOT_NULL && ctype != DDL_VALIDATE_JSON)
               {
                 rc = 1;
                 thd->get_stmt_da()->set_overwrite_status(true);
@@ -1358,6 +1361,7 @@ int ProcessDDLStatement(string& ddlStatement, string& schema, const string& tabl
           }
 
           // For TIMESTAMP, if no constraint is given, default to NOT NULL
+	  // XXX: see same code conditionally enabled for specific MariaDB version.
           if (addColumnPtr->fColumnDef->fType->fType == ddlpackage::DDL_TIMESTAMP &&
               addColumnPtr->fColumnDef->fConstraints.empty())
           {
@@ -1395,7 +1399,8 @@ int ProcessDDLStatement(string& ddlStatement, string& schema, const string& tabl
           {
             //@Bug 3782 This is for synchronization after calonlinealter to use
             boost::algorithm::to_upper(comment);
-            std::regex pat("[[:space:]]*SCHEMA[[:space:]]+SYNC[[:space:]]+ONLY", std::regex_constants::extended);
+            std::regex pat("[[:space:]]*SCHEMA[[:space:]]+SYNC[[:space:]]+ONLY",
+                           std::regex_constants::extended);
 
             if (std::regex_search(comment, pat))
             {
@@ -1609,7 +1614,8 @@ int ProcessDDLStatement(string& ddlStatement, string& schema, const string& tabl
             //@Bug 5274. support default value and NOT NULL constraint
             for (uint32_t j = 0; j < addColumnsPtr->fColumns[0]->fConstraints.size(); j++)
             {
-              if (addColumnsPtr->fColumns[0]->fConstraints[j]->fConstraintType != DDL_NOT_NULL)
+              auto ctype = addColumnsPtr->fColumns[0]->fConstraints[j]->fConstraintType;
+              if (ctype != DDL_NOT_NULL && ctype != DDL_VALIDATE_JSON)
               {
                 rc = 1;
                 thd->get_stmt_da()->set_overwrite_status(true);
@@ -1742,6 +1748,7 @@ int ProcessDDLStatement(string& ddlStatement, string& schema, const string& tabl
           }
 
           // For TIMESTAMP, if no constraint is given, default to NOT NULL
+	  // XXX: please see conditional to MariaDB version enablement of similar code.
           if (addColumnsPtr->fColumns[0]->fType->fType == ddlpackage::DDL_TIMESTAMP &&
               addColumnsPtr->fColumns[0]->fConstraints.empty())
           {
@@ -2071,6 +2078,16 @@ int ProcessDDLStatement(string& ddlStatement, string& schema, const string& tabl
                   return rc;
                 }
               }
+	      else if (renameColumnsPtr->fConstraints[j]->fConstraintType == DDL_VALIDATE_JSON)
+              {
+                rc = 1;
+                thd->get_stmt_da()->set_overwrite_status(true);
+                thd->raise_error_printf(ER_CHECK_NOT_IMPLEMENTED,
+                                        (IDBErrorInfo::instance()->errorMsg(ERR_CONSTRAINTS)).c_str());
+                ci->alterTableState = cal_connection_info::NOT_ALTER;
+                ci->isAlter = false;
+                return rc;
+              }
               else
               {
                 rc = 1;
@@ -2184,7 +2201,8 @@ int ProcessDDLStatement(string& ddlStatement, string& schema, const string& tabl
     {
       rc = 0;
       string errmsg(
-          "Error occurred during file deletion. Restart DDLProc or use command tool ddlcleanup to clean up. ");
+          "Error occurred during file deletion. Restart DDLProc or use command tool ddlcleanup to clean "
+          "up. ");
       push_warning(thd, Sql_condition::WARN_LEVEL_WARN, 9999, errmsg.c_str());
     }
 
@@ -2200,11 +2218,26 @@ int ProcessDDLStatement(string& ddlStatement, string& schema, const string& tabl
     if (ddlStatement.find("AUTO_INCREMENT") != string::npos)
     {
       thd->raise_error_printf(ER_CHECK_NOT_IMPLEMENTED,
-                              "Use of the MySQL auto_increment syntax is not supported in Columnstore. If "
-                              "you wish to create an auto increment column in Columnstore, please consult "
-                              "the Columnstore SQL Syntax Guide for the correct usage.");
-      ci->alterTableState = cal_connection_info::NOT_ALTER;
-      ci->isAlter = false;
+                              "The syntax auto_increment is not supported in Columnstore. Please check the "
+                              "Columnstore syntax guide for supported syntax or data types.");
+    }
+    else if (ddlStatement.find("RENAME COLUMN") != string::npos)
+    {
+      thd->raise_error_printf(ER_CHECK_NOT_IMPLEMENTED,
+                              "The syntax rename column is not supported by Columnstore. Please check the "
+                              "Columnstore syntax guide for supported syntax or data types.");
+    }
+    else if (ddlStatement.find("MAX_ROWS") != string::npos || ddlStatement.find("MIN_ROWS") != string::npos)
+    {
+      thd->raise_error_printf(ER_CHECK_NOT_IMPLEMENTED,
+                              "The syntax min_rows/max_rows is not supported by Columnstore. Please check "
+                              "the Columnstore syntax guide for supported syntax or data types.");
+    }
+    else if (ddlStatement.find("REPLACE TABLE") != string::npos)
+    {
+      thd->raise_error_printf(ER_CHECK_NOT_IMPLEMENTED,
+                              "The syntax replace table is not supported by Columnstore. Please check the "
+                              "Columnstore syntax guide for supported syntax or data types.");
     }
     else
     {
@@ -2212,9 +2245,10 @@ int ProcessDDLStatement(string& ddlStatement, string& schema, const string& tabl
       thd->raise_error_printf(ER_CHECK_NOT_IMPLEMENTED,
                               "The syntax or the data type(s) is not supported by Columnstore. Please check "
                               "the Columnstore syntax guide for supported syntax or data types.");
-      ci->alterTableState = cal_connection_info::NOT_ALTER;
-      ci->isAlter = false;
     }
+
+    ci->alterTableState = cal_connection_info::NOT_ALTER;
+    ci->isAlter = false;
   }
 
   return rc;
@@ -2228,7 +2262,7 @@ int ProcessDDLStatement(string& ddlStatement, string& schema, const string& tabl
 //       been created.
 //
 
-static bool get_field_default_value(THD* thd, Field* field, String* def_value, bool quoted)
+static bool get_field_default_value(THD* /*thd*/, Field* field, String* def_value, bool quoted)
 {
   bool has_default;
   enum enum_field_types field_type = field->type();
@@ -2306,7 +2340,7 @@ bool hasZerofillDecimal(TABLE* table_arg)
   return false;
 }
 
-int ha_mcs_impl_create_(const char* name, TABLE* table_arg, HA_CREATE_INFO* create_info,
+int ha_mcs_impl_create_(const char* /*name*/, TABLE* table_arg, HA_CREATE_INFO* create_info,
                         cal_connection_info& ci)
 {
 #ifdef MCS_DEBUG
@@ -2391,7 +2425,7 @@ int ha_mcs_impl_create_(const char* name, TABLE* table_arg, HA_CREATE_INFO* crea
       return 1;
     }
     else if (db == "infinidb_vtable")  //@bug 3540. table created in infinidb_vtable schema could be dropped
-                                       //when select statement happen to have same tablename.
+                                       // when select statement happen to have same tablename.
     {
       setError(thd, ER_INTERNAL_ERROR, "Table creation is not allowed in infinidb_vtable schema.");
       return 1;
@@ -2525,8 +2559,7 @@ int ha_mcs_impl_create_(const char* name, TABLE* table_arg, HA_CREATE_INFO* crea
         const CHARSET_INFO* field_cs = (*field)->charset();
         if (field_cs && (!share->table_charset || field_cs->number != share->table_charset->number))
         {
-          oss << " CHARACTER SET " << field_cs->cs_name.str <<
-          " COLLATE " << field_cs->coll_name.str;
+          oss << " CHARACTER SET " << field_cs->cs_name.str << " COLLATE " << field_cs->coll_name.str;
         }
       }
 
@@ -2566,8 +2599,8 @@ int ha_mcs_impl_create_(const char* name, TABLE* table_arg, HA_CREATE_INFO* crea
 
     if (share->table_charset)
     {
-      oss << " DEFAULT CHARSET=" << share->table_charset->cs_name.str <<
-      " COLLATE=" << share->table_charset->coll_name.str;
+      oss << " DEFAULT CHARSET=" << share->table_charset->cs_name.str
+          << " COLLATE=" << share->table_charset->coll_name.str;
     }
 
     // Process table level options such as MIN_ROWS, MAX_ROWS, COMMENT
@@ -2625,7 +2658,7 @@ int ha_mcs_impl_create_(const char* name, TABLE* table_arg, HA_CREATE_INFO* crea
   return rc;
 }
 
-int ha_mcs_impl_delete_table_(const char* db, const char* name, cal_connection_info& ci)
+int ha_mcs_impl_delete_table_(const char* /*db*/, const char* name, cal_connection_info& ci)
 {
 #ifdef MCS_DEBUG
   cout << "ha_mcs_impl_delete_table: " << db << name << endl;
@@ -2751,7 +2784,7 @@ int ha_mcs_impl_rename_table_(const char* from, const char* to, cal_connection_i
 
 extern "C"
 {
-      long long calonlinealter(UDF_INIT* initid, UDF_ARGS* args, char* is_null, char* error)
+  long long calonlinealter(UDF_INIT* /*initid*/, UDF_ARGS* args, char* /*is_null*/, char* /*error*/)
   {
     string stmt(args->args[0], args->lengths[0]);
 
@@ -2789,7 +2822,7 @@ extern "C"
     return rc;
   }
 
-      my_bool calonlinealter_init(UDF_INIT* initid, UDF_ARGS* args, char* message)
+  my_bool calonlinealter_init(UDF_INIT* /*initid*/, UDF_ARGS* args, char* message)
   {
     if (args->arg_count != 1 || args->arg_type[0] != STRING_RESULT)
     {
@@ -2800,8 +2833,7 @@ extern "C"
     return 0;
   }
 
-      void calonlinealter_deinit(UDF_INIT* initid)
+  void calonlinealter_deinit(UDF_INIT* /*initid*/)
   {
   }
 }
-

@@ -19,7 +19,8 @@
 
 #pragma once
 
-#include <tr1/unordered_map>
+#include <unordered.h>
+
 #include "windowfunctiontype.h"
 #include "mcsv1_udaf.h"
 
@@ -55,18 +56,18 @@ class WF_udaf : public WindowFunctionType
   }
   WF_udaf(WF_udaf& rhs);
   // pure virtual in base
-  void operator()(int64_t b, int64_t e, int64_t c);
-  WindowFunctionType* clone() const;
-  void resetData();
-  void parseParms(const std::vector<execplan::SRCP>&);
-  virtual bool dropValues(int64_t, int64_t);
+  void operator()(int64_t b, int64_t e, int64_t c) override;
+  WindowFunctionType* clone() const override;
+  void resetData() override;
+  void parseParms(const std::vector<execplan::SRCP>&) override;
+  bool dropValues(int64_t, int64_t) override;
 
   mcsv1sdk::mcsv1Context& getContext()
   {
     return fUDAFContext;
   }
 
-  bool getInterrupted()
+  bool getInterrupted() const
   {
     return bInterrupted;
   }
@@ -76,7 +77,7 @@ class WF_udaf : public WindowFunctionType
     return &bInterrupted;
   }
 
-  bool getDistinct()
+  bool getDistinct() const
   {
     return fDistinct;
   }
@@ -101,10 +102,9 @@ class WF_udaf : public WindowFunctionType
   static_any::any fValOut;  // The return value
 
  public:
-  static boost::shared_ptr<WindowFunctionType> makeFunction(int id, const string& name, int ct,
+  static boost::shared_ptr<WindowFunctionType> makeFunction(int id, const std::string& name, int ct,
                                                             mcsv1sdk::mcsv1Context& context,
                                                             WindowFunctionColumn* wc);
 };
 
 }  // namespace windowfunction
-

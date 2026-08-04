@@ -14,20 +14,19 @@ using namespace funcexp::helpers;
 namespace funcexp
 {
 CalpontSystemCatalog::ColType Func_json_type::operationType(FunctionParm& fp,
-                                                            CalpontSystemCatalog::ColType& resultType)
+                                                            CalpontSystemCatalog::ColType& /*resultType*/)
 {
   return fp[0]->data()->resultType();
 }
 
-string Func_json_type::getStrVal(rowgroup::Row& row, FunctionParm& fp, bool& isNull,
-                                 execplan::CalpontSystemCatalog::ColType& type)
+std::string Func_json_type::getStrVal(rowgroup::Row& row, FunctionParm& fp, bool& isNull,
+                                 execplan::CalpontSystemCatalog::ColType& /*type*/)
 {
   const auto js = fp[0]->data()->getStrVal(row, isNull);
   if (isNull)
     return "";
 
-  json_engine_t jsEg;
-  string result;
+  std::string result;
 
   initJSEngine(jsEg, getCharset(fp[0]), js);
 

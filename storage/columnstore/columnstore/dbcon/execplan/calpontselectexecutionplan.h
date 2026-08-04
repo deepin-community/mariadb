@@ -23,6 +23,7 @@
 /** @file */
 
 #pragma once
+#include <cstdint>
 #include <vector>
 #include <map>
 #include <iosfwd>
@@ -53,6 +54,22 @@ enum RM_PARMS
 {
   PMSMALLSIDEMEMORY,
   UMSMALLSIDEMEMORY,
+};
+
+// query type of select plan.
+// TODO: move it somewhere?
+enum class IDBQueryType : uint32_t
+{
+  SELECT,
+  UPDATE,
+  DELETE,
+  INSERT_SELECT,
+  CREATE_TABLE,
+  DROP_TABLE,
+  ALTER_TABLE,
+  INSERT,
+  LOAD_DATA_INFILE,
+  UNION
 };
 
 struct RMParam
@@ -97,21 +114,6 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
 
   typedef std::vector<RMParam> RMParmVec;
 
-  // query type of this select plan.
-#undef DELETE  // Windows defines this...
-  enum IDB_QUERYTYPE
-  {
-    SELECT,
-    UPDATE,
-    DELETE,
-    INSERT_SELECT,
-    CREATE_TABLE,
-    DROP_TABLE,
-    ALTER_TABLE,
-    INSERT,
-    LOAD_DATA_INFILE
-  };
-
   enum SE_LOCATION
   {
     MAIN,
@@ -146,20 +148,28 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
   /**
    * Constructors
    */
-  CalpontSelectExecutionPlan(const int location = MAIN);
+  explicit CalpontSelectExecutionPlan(int location = MAIN);
 
-  CalpontSelectExecutionPlan(const ReturnedColumnList& returnedCols, ParseTree* filters,
-                             const SelectList& subSelects, const GroupByColumnList& groupByCols,
-                             ParseTree* having, const OrderByColumnList& orderByCols, const std::string alias,
-                             const int location, const bool dependent, const bool withRollup);
+  CalpontSelectExecutionPlan(ReturnedColumnList returnedCols, ParseTree* filters, SelectList subSelects,
+                             GroupByColumnList groupByCols, ParseTree* having, OrderByColumnList orderByCols,
+                             std::string alias, int location, bool dependent, bool withRollup);
 
-  CalpontSelectExecutionPlan(const std::string data);
+  explicit CalpontSelectExecutionPlan(std::string data);
 
   /**
    * Destructors
    */
-  virtual ~CalpontSelectExecutionPlan();
+  ~CalpontSelectExecutionPlan() override;
 
+  /**
+   * Clones this CSEP without recursive selects for optimizer purposes
+   */
+  execplan::SCSEP cloneWORecursiveSelects();
+
+  execplan::SCSEP cloneForTableWORecursiveSelectsGbObHaving(
+      const execplan::CalpontSystemCatalog::TableAliasName& targetTableAlias, const bool withFilters = true);
+
+  SCSEP clone();
   /**
    * Access and mutator methods
    */
@@ -366,13 +376,13 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
   /** sql representation of this select query
    *
    */
-  const std::string data() const
+  const std::string& data() const
   {
     return fData;
   }
-  void data(const std::string data)
+  void data(std::string data)
   {
-    fData = data;
+    fData = std::move(data);
   }
 
   /** session id
@@ -487,6 +497,11 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
   {
     return fDerivedTableList;
   }
+
+  SelectList& derivedTableList()
+  {
+    return fDerivedTableList;
+  }
   void derivedTableList(SelectList& derivedTableList)
   {
     fDerivedTableList = derivedTableList;
@@ -514,10 +529,12 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
   {
     fUnionVec = unionVec;
   }
+
   const SelectList& unionVec() const
   {
     return fUnionVec;
   }
+
   SelectList& unionVec()
   {
     return fUnionVec;
@@ -638,7 +655,7 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
   }
 
   // query type. return string for easy stats insert
-  void queryType(const uint32_t queryType)
+  void queryType(const IDBQueryType queryType)
   {
     fQueryType = queryType;
   }
@@ -646,7 +663,7 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
   {
     return queryTypeToString(fQueryType);
   }
-  static std::string queryTypeToString(const uint32_t queryType);
+  static std::string queryTypeToString(const IDBQueryType queryType);
 
   void priority(uint32_t p)
   {
@@ -679,7 +696,7 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
   {
     fDJSSmallSideLimit = l;
   }
-  uint64_t djsSmallSideLimit()
+  uint64_t djsSmallSideLimit() const
   {
     return fDJSSmallSideLimit;
   }
@@ -688,7 +705,7 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
   {
     fDJSLargeSideLimit = l;
   }
-  uint64_t djsLargeSideLimit()
+  uint64_t djsLargeSideLimit() const
   {
     return fDJSLargeSideLimit;
   }
@@ -697,7 +714,7 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
   {
     fDJSPartitionSize = l;
   }
-  uint64_t djsPartitionSize()
+  uint64_t djsPartitionSize() const
   {
     return fDJSPartitionSize;
   }
@@ -706,7 +723,7 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
   {
     fDJSMaxPartitionTreeDepth = value;
   }
-  uint64_t djsMaxPartitionTreeDepth()
+  uint64_t djsMaxPartitionTreeDepth() const
   {
     return fDJSMaxPartitionTreeDepth;
   }
@@ -715,7 +732,7 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
   {
     fDJSForceRun = b;
   }
-  bool djsForceRun()
+  bool djsForceRun() const
   {
     return fDJSForceRun;
   }
@@ -724,7 +741,7 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
   {
     fMaxPmJoinResultCount = value;
   }
-  uint32_t maxPmJoinResultCount()
+  uint32_t maxPmJoinResultCount() const
   {
     return fMaxPmJoinResultCount;
   }
@@ -733,7 +750,7 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
   {
     fUMMemLimit = l;
   }
-  int64_t umMemLimit()
+  int64_t umMemLimit() const
   {
     return fUMMemLimit;
   }
@@ -742,7 +759,7 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
   {
     fIsDML = b;
   }
-  bool isDML()
+  bool isDML() const
   {
     return fIsDML;
   }
@@ -756,21 +773,61 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
     return fTimeZone;
   }
 
+  void isRecursiveWithTable(bool b)
+  {
+    fIsRecursiveWithTable = b;
+  }
+
+  bool isRecursiveWithTable()
+  {
+    return fIsRecursiveWithTable;
+  }
+
+  void isRecursiveQuery(bool b)
+  {
+    fIsRecursiveQuery = b;
+  }
+
+  bool isRecursiveQuery()
+  {
+    return fIsRecursiveQuery;
+  }
+
+  void containsRecursiveQuery(bool b)
+  {
+    fContainsRecursiveQuery = b;
+  }
+
+  bool containsRecursiveQuery()
+  {
+    return fContainsRecursiveQuery;
+  }
+
+  void maxRecursiveDepth(uint32_t i)
+  {
+    fMaxRecursiveDepth = i;
+  }
+
+  int maxRecursiveDepth()
+  {
+    return fMaxRecursiveDepth;
+  }
+
   /**
    * The serialization interface
    */
   /**
    * @note Serialize() assumes that none of the vectors contain NULL pointers.
    */
-  virtual void serialize(messageqcpp::ByteStream&) const;
-  virtual void unserialize(messageqcpp::ByteStream&);
+  void serialize(messageqcpp::ByteStream&) const override;
+  void unserialize(messageqcpp::ByteStream&) override;
 
   /** @brief Do a deep, strict (as opposed to semantic) equivalence test
    *
    * Do a deep, strict (as opposed to semantic) equivalence test.
    * @return true iff every member of t is a duplicate copy of every member of this; false otherwise
    */
-  virtual bool operator==(const CalpontExecutionPlan* t) const;
+  bool operator==(const CalpontExecutionPlan* t) const override;
 
   /** @brief Do a deep, strict (as opposed to semantic) equivalence test
    *
@@ -784,7 +841,7 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
    * Do a deep, strict (as opposed to semantic) equivalence test.
    * @return false iff every member of t is a duplicate copy of every member of this; true otherwise
    */
-  virtual bool operator!=(const CalpontExecutionPlan* t) const;
+  bool operator!=(const CalpontExecutionPlan* t) const override;
 
   /** @brief Do a deep, strict (as opposed to semantic) equivalence test
    *
@@ -798,7 +855,8 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
    * Return a string rep of the CSEP
    * @return a string
    */
-  virtual std::string toString() const;
+  void printSubCSEP(const size_t& ident, std::ostringstream& output, CalpontSelectExecutionPlan*& plan) const;
+  virtual std::string toString(const size_t ident = 0) const;
 
   /** @brief Is this an internal query?
    *
@@ -863,7 +921,7 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
   /**
    * A tree of Filter objects
    */
-  ParseTree* fFilters = nullptr;
+  ParseTree* fFilters{nullptr};
   /**
    * A list of CalpontExecutionPlan objects
    */
@@ -875,7 +933,7 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
   /**
    * A tree of having clause condition associated with group by clause
    */
-  ParseTree* fHaving;
+  ParseTree* fHaving{nullptr};
   /**
    * A list of order by columns
    */
@@ -937,13 +995,14 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
   bool fHasOrderBy = false;
 
   // for Select clause subquery
+  // Populated from derived found in projection list.
   SelectList fSelectSubList;
 
   // @bug3321, for string scan blocks
   uint64_t fStringScanThreshold = ULONG_MAX;
 
   // query type
-  uint32_t fQueryType = SELECT;
+  IDBQueryType fQueryType{IDBQueryType::SELECT};
 
   uint32_t fPriority;
   uint32_t fStringTableThreshold = 20;
@@ -953,9 +1012,10 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
   uint32_t fOrderByThreads = 1;
 
   // Derived table involved in the query. For derived table optimization
+  // Populated from derived found in filters.
   std::vector<SCSEP> fSubSelectList;
 
-  boost::uuids::uuid fUuid;
+  boost::uuids::uuid fUuid{};
 
   /* Disk-based join vars */
   uint64_t fDJSSmallSideLimit = 0;
@@ -964,7 +1024,7 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
   uint32_t fDJSMaxPartitionTreeDepth = 8;
   bool fDJSForceRun = false;
   uint32_t fMaxPmJoinResultCount = 1048576;
-  int64_t fUMMemLimit = numeric_limits<int64_t>::max();
+  int64_t fUMMemLimit = std::numeric_limits<int64_t>::max();
   bool fIsDML = false;
   long fTimeZone = 0;
   std::vector<execplan::ParseTree*> fDynamicParseTreeVec;
@@ -973,6 +1033,11 @@ class CalpontSelectExecutionPlan : public CalpontExecutionPlan
    * A flag to compute subtotals, related to GROUP BY operation.
    */
   bool fWithRollup;
+  bool fIsRecursiveWithTable = false;
+  bool fIsRecursiveQuery = false;
+  bool fContainsRecursiveQuery = false;
+
+  uint32_t fMaxRecursiveDepth = 0;
 };
 
 /**

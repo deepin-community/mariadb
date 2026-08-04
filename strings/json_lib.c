@@ -1306,9 +1306,13 @@ int json_skip_level_and_count(json_engine_t *j, int *n_items_skipped)
 int json_skip_array_and_count(json_engine_t *je, int *n_items)
 {
   json_engine_t j= *je;
+  int res;
   *n_items= 0;
 
-  return json_skip_level_and_count(&j, n_items); 
+  res= json_skip_level_and_count(&j, n_items);
+  if (res)
+    je->s.error= j.s.error;
+  return res;
 }
 
 
@@ -1465,14 +1469,26 @@ int json_find_path(json_engine_t *je,
         json_skip_array_item(je);
       break;
     case JST_OBJ_END:
-      do
-      {
-        (*p_cur_step)--;
-      } while (*p_cur_step > p->steps &&
-               array_counters[*p_cur_step - p->steps] == SKIPPED_STEP_MARK);
+        /*
+          MSAN-safe block
+        */
+        while (*p_cur_step > p->steps)
+        {
+          json_path_step_t *prev = *p_cur_step;
+          prev--;
+
+          if (prev < p->steps)
+            break;
+
+         *p_cur_step = prev;
+
+         if (array_counters[prev - p->steps] != SKIPPED_STEP_MARK)
+           break;
+        }
       break;
     case JST_ARRAY_END:
-      (*p_cur_step)--;
+      if (*p_cur_step > p->steps)
+        (*p_cur_step)--;
       break;
     default:
       DBUG_ASSERT(0);
@@ -1656,21 +1672,13 @@ int json_unescape(CHARSET_INFO *json_cs,
     }
     if (c_len == MY_CS_ILUNI)
     {
-      /*
-        Result charset doesn't support the json's character.
-        Let's replace it with the '?' symbol.
-      */
-      if ((c_len= my_ci_wc_mb(res_cs, '?', res, res_end)) > 0)
-      {
-        res+= c_len;
-        continue;
-      }
+      return JSON_ERROR_ILLEGAL_SYMBOL;
     }
     /* Result buffer is too small. */
-    return -1;
+    return JSON_ERROR_OUT_OF_SPACE;
   }
 
-  return s.error==JE_EOS ? (int)(res - res_b) : -1;
+  return s.error==JE_EOS ? (int)(res - res_b) : JSON_ERROR_OUT_OF_SPACE;
 }
 
 
@@ -1706,7 +1714,7 @@ static enum json_esc_char_classes json_escape_chr_map[0x60] = {
 };
 
 
-static const char hexconv[16] = "0123456789ABCDEF";
+static const char hexconv[17] = "0123456789ABCDEF";
 
 
 int json_escape(CHARSET_INFO *str_cs,
@@ -1795,14 +1803,14 @@ int json_get_path_start(json_engine_t *je, CHARSET_INFO *i_cs,
                         json_path_t *p)
 {
   json_scan_start(je, i_cs, str, end);
-  p->last_step= p->steps - 1; 
+  p->last_step= NULL;
   return 0;
 }
 
 
 int json_get_path_next(json_engine_t *je, json_path_t *p)
 {
-  if (p->last_step < p->steps)
+  if (p->last_step == NULL)
   {
     if (json_read_value(je))
       return 1;
@@ -1882,13 +1890,13 @@ static enum json_types smart_read_value(json_engine_t *je,
     *value_len= (int) ((char *) je->s.c_str - *value);
   }
 
-  compile_time_assert((int) JSON_VALUE_OBJECT == (int) JSV_OBJECT);
-  compile_time_assert((int) JSON_VALUE_ARRAY == (int) JSV_ARRAY);
-  compile_time_assert((int) JSON_VALUE_STRING == (int) JSV_STRING);
-  compile_time_assert((int) JSON_VALUE_NUMBER == (int) JSV_NUMBER);
-  compile_time_assert((int) JSON_VALUE_TRUE == (int) JSV_TRUE);
-  compile_time_assert((int) JSON_VALUE_FALSE == (int) JSV_FALSE);
-  compile_time_assert((int) JSON_VALUE_NULL == (int) JSV_NULL);
+  compile_time_assert((enum json_types)JSON_VALUE_OBJECT == JSV_OBJECT);
+  compile_time_assert((enum json_types)JSON_VALUE_ARRAY == JSV_ARRAY);
+  compile_time_assert((enum json_types)JSON_VALUE_STRING == JSV_STRING);
+  compile_time_assert((enum json_types)JSON_VALUE_NUMBER == JSV_NUMBER);
+  compile_time_assert((enum json_types)JSON_VALUE_TRUE == JSV_TRUE);
+  compile_time_assert((enum json_types)JSON_VALUE_FALSE == JSV_FALSE);
+  compile_time_assert((enum json_types)JSON_VALUE_NULL == JSV_NULL);
 
   return (enum json_types) je->value_type;
 

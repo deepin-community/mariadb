@@ -361,13 +361,13 @@ int table2myisam(TABLE *table_arg, MI_KEYDEF **keydef_out,
   while (recpos < (uint) share->stored_rec_length)
   {
     Field **field, *found= 0;
-    minpos= share->reclength;
+    minpos= share->stored_rec_length;
     length= 0;
 
     for (field= table_arg->field; *field; field++)
     {
       if ((fieldpos= (*field)->offset(record)) >= recpos &&
-          fieldpos <= minpos)
+          fieldpos < minpos)
       {
         /* skip null fields */
         if (!(temp_length= (*field)->pack_length_in_rec()))
@@ -1350,6 +1350,7 @@ int ha_myisam::repair(THD *thd, HA_CHECK &param, bool do_optimize)
           share->state.dupp_key != MAX_KEY)
       {
         my_errno= HA_ERR_FOUND_DUPP_KEY;
+        mi_rrnd(file, table->record[0], file->lastpos);
         print_keydup_error(table, &table->key_info[share->state.dupp_key],
                            MYF(0));
       }

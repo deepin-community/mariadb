@@ -19,8 +19,7 @@
 // $Id: we_ddlcommandproc.cpp 3082 2011-09-26 22:00:38Z chao $
 
 #include <unistd.h>
-#include "boost/filesystem/operations.hpp"
-#include "boost/filesystem/path.hpp"
+#include "boost/filesystem.hpp"
 #include "boost/scoped_ptr.hpp"
 using namespace std;
 
@@ -67,9 +66,7 @@ WE_DDLCommandProc::WE_DDLCommandProc()
   if (dbct.length() != 0)
     dbrootCnt = cf->uFromText(dbct);
 }
-WE_DDLCommandProc::WE_DDLCommandProc(const WE_DDLCommandProc& rhs)
-{
-}
+
 WE_DDLCommandProc::~WE_DDLCommandProc()
 {
 }
@@ -366,6 +363,7 @@ uint8_t WE_DDLCommandProc::writeCreateSyscolumn(ByteStream& bs, std::string& err
 
   // deserialize column Oid and dictionary oid
   vector<uint32_t> coloids;
+  coloids.reserve(columnSize);
   vector<uint32_t> dictoids;
 
   for (i = 0; i < columnSize; ++i)
@@ -375,6 +373,7 @@ uint8_t WE_DDLCommandProc::writeCreateSyscolumn(ByteStream& bs, std::string& err
   }
 
   bs >> dictSize;
+  dictoids.reserve(dictSize);
 
   for (i = 0; i < dictSize; ++i)
   {
@@ -2092,6 +2091,7 @@ uint8_t WE_DDLCommandProc::updateSyscolumnAuto(ByteStream& bs, std::string& err)
   dctnryStructList.push_back(dctnryStruct);
   cscColTypeList.push_back(column.colType);
 
+  aColList.reserve(roList.size());
   for (unsigned int i = 0; i < roList.size(); i++)
   {
     aColList.push_back(colTuple);
@@ -2279,6 +2279,7 @@ uint8_t WE_DDLCommandProc::updateSyscolumnNextvalCol(ByteStream& bs, std::string
   dctnryStructList.push_back(dctnryStruct);
   cscColTypeList.push_back(column.colType);
 
+  aColList.reserve(roList.size());
   for (unsigned int i = 0; i < roList.size(); i++)
   {
     aColList.push_back(colTuple);
@@ -2366,9 +2367,9 @@ uint8_t WE_DDLCommandProc::updateSyscolumnNextvalCol(ByteStream& bs, std::string
   return rc;
 }
 
-uint8_t WE_DDLCommandProc::updateSystableEntryForSysColumn(int32_t sessionID, uint32_t txnID,
+uint8_t WE_DDLCommandProc::updateSystableEntryForSysColumn(int32_t /*sessionID*/, uint32_t txnID,
                                                            const DDLColumn& column, const std::string& value,
-                                                           const std::string& oldValue,
+                                                           const std::string& /*oldValue*/,
                                                            execplan::CalpontSystemCatalog::RIDList& roList,
                                                            std::string& err)
 {
@@ -2452,6 +2453,7 @@ uint8_t WE_DDLCommandProc::updateSystableEntryForSysColumn(int32_t sessionID, ui
   dctnryStructList.push_back(dctnryStruct);
   cscColTypeList.push_back(column.colType);
 
+  aColList.reserve(roList.size());
   for (unsigned int i = 0; i < roList.size(); i++)
   {
     aColList.push_back(colTuple);
@@ -2791,7 +2793,7 @@ uint8_t WE_DDLCommandProc::updateSystableAuto(ByteStream& bs, std::string& err)
   return rc;
 }
 
-uint8_t WE_DDLCommandProc::updateSystableEntryForSysTable(int32_t sessionID, uint32_t txnID,
+uint8_t WE_DDLCommandProc::updateSystableEntryForSysTable(int32_t /*sessionID*/, uint32_t txnID,
                                                           const DDLColumn& column, const std::string& value,
                                                           const std::string& oldValue,
                                                           CalpontSystemCatalog::ROPair ropair,

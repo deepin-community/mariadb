@@ -33,12 +33,13 @@ class WF_nth_value : public WindowFunctionType
   }
 
   // pure virtual in base
-  void operator()(int64_t b, int64_t e, int64_t c);
-  WindowFunctionType* clone() const;
-  void resetData();
-  void parseParms(const std::vector<execplan::SRCP>&);
+  void operator()(int64_t b, int64_t e, int64_t c) override;
+  WindowFunctionType* clone() const override;
+  void resetData() override;
+  void parseParms(const std::vector<execplan::SRCP>&) override;
 
-  static boost::shared_ptr<WindowFunctionType> makeFunction(int, const string&, int, WindowFunctionColumn*);
+  static boost::shared_ptr<WindowFunctionType> makeFunction(int, const std::string&, int,
+                                                            WindowFunctionColumn*);
 
  protected:
   T fValue;
@@ -49,4 +50,3 @@ class WF_nth_value : public WindowFunctionType
 };
 
 }  // namespace windowfunction
-

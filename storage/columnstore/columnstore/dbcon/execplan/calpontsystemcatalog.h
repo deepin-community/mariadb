@@ -72,6 +72,37 @@ class SessionManager;
 const int32_t CNX_VTABLE_ID = 100;
 const int32_t IDB_VTABLE_ID = CNX_VTABLE_ID;
 
+/**
+ * A struct to hold a list of table partitions.
+ */
+struct Partitions {
+  std::vector<std::string> fPartNames;
+  void serialize(messageqcpp::ByteStream& b) const
+  {
+    uint32_t n = fPartNames.size();
+    b << n;
+    for (uint32_t i = 0; i < n; i++)
+    {
+      b << fPartNames[i];
+    }
+  }
+  void unserialize(messageqcpp::ByteStream& b)
+  {
+    uint32_t n;
+    b >> n;
+    for (uint32_t i = 0; i < n; i++)
+    {
+      std::string t;
+      b >> t;
+      fPartNames.push_back(t);
+    }
+
+  }
+};
+bool operator <(const Partitions& a, const Partitions& b);
+bool operator ==(const Partitions& a, const Partitions& b);
+bool operator !=(const Partitions& a, const Partitions& b); // for GCC9
+
 /** The CalpontSystemCatalog class
  *
  * This object encapsulates the system catalog stored in the engine
@@ -134,15 +165,11 @@ class CalpontSystemCatalog : public datatypes::SystemCatalog
     DictOID() : dictOID(0), listOID(0), treeOID(0), compressionType(0)
     {
     }
-    DictOID(OID dictOID_, OID listOID_, OID treeOID_, int compressionType_) :
-      dictOID(dictOID_), listOID(listOID_), treeOID(treeOID_),
-      compressionType(compressionType_)
+    DictOID(OID dictOID_, OID listOID_, OID treeOID_, int compressionType_)
+     : dictOID(dictOID_), listOID(listOID_), treeOID(treeOID_), compressionType(compressionType_)
     {
     }
-    DictOID(const DictOID& rhs)
-    : dictOID(rhs.dictOID), listOID(rhs.listOID), treeOID(rhs.treeOID), compressionType(rhs.compressionType)
-    {
-    }
+    DictOID(const DictOID& rhs) = default;
     OID dictOID;
     OID listOID;
     OID treeOID;
@@ -177,7 +204,7 @@ class CalpontSystemCatalog : public datatypes::SystemCatalog
     // If we used an unorderedmap<OID, ColumnResult*>, we might improve performance.
     // Maybe.
     NJLSysDataVector sysDataVec;
-    NJLSysDataList(){};
+    NJLSysDataList() = default;
     ~NJLSysDataList();
     NJLSysDataVector::const_iterator begin() const
     {
@@ -410,10 +437,16 @@ class CalpontSystemCatalog : public datatypes::SystemCatalog
      : schema(sch), table(tb), alias(al), view(v), fisColumnStore(true)
     {
     }
+    TableAliasName(const std::string& sch, const std::string& tb, const std::string& al, const std::string& v,
+                   const bool isColumnStore)
+     : schema(sch), table(tb), alias(al), view(v), fisColumnStore(isColumnStore)
+    {
+    }
     std::string schema;
     std::string table;
     std::string alias;
     std::string view;
+    execplan::Partitions partitions;
     bool fisColumnStore;
     void clear();
     bool operator<(const TableAliasName& rhs) const;
@@ -424,14 +457,24 @@ class CalpontSystemCatalog : public datatypes::SystemCatalog
     bool operator==(const TableAliasName& rhs) const
     {
       return (schema == rhs.schema && table == rhs.table && alias == rhs.alias && view == rhs.view &&
+              partitions == rhs.partitions && fisColumnStore == rhs.fisColumnStore);
+    }
+    bool weakerEq(const TableAliasName& rhs) const
+    {
+      return (schema == rhs.schema && table == rhs.table && alias == rhs.alias && view == rhs.view &&
               fisColumnStore == rhs.fisColumnStore);
     }
     bool operator!=(const TableAliasName& rhs) const
     {
       return !(*this == rhs);
     }
+    bool isColumnstore() const
+    {
+      return fisColumnStore;
+    }
     void serialize(messageqcpp::ByteStream&) const;
     void unserialize(messageqcpp::ByteStream&);
+
     friend std::ostream& operator<<(std::ostream& os, const TableAliasName& rhs);
   };
 
@@ -440,9 +483,7 @@ class CalpontSystemCatalog : public datatypes::SystemCatalog
    */
   struct TableName
   {
-    TableName()
-    {
-    }
+    TableName() = default;
     TableName(std::string sch, std::string tb) : schema(sch), table(tb)
     {
     }
@@ -984,7 +1025,7 @@ const CalpontSystemCatalog::TableAliasName make_aliasview(const std::string& s, 
                                                           const bool fisColumnStore = true,
                                                           int lower_case_table_names = 0);
 
-inline bool isNull(int128_t val, const execplan::CalpontSystemCatalog::ColType& ct)
+inline bool isNull(int128_t val, const execplan::CalpontSystemCatalog::ColType& /*ct*/)
 {
   return datatypes::Decimal::isWideDecimalNullValue(val);
 }

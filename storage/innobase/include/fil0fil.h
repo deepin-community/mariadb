@@ -48,6 +48,22 @@ struct named_spaces_tag_t;
 
 using space_list_t= ilist<fil_space_t, space_list_tag_t>;
 
+/** Possible values of innodb_linux_aio */
+#ifdef __linux__
+enum srv_linux_aio_t
+{
+  /** auto, io_uring first and then aio */
+  SRV_LINUX_AIO_AUTO,
+  /** io_uring */
+  SRV_LINUX_AIO_IO_URING,
+  /** aio (libaio interface) */
+  SRV_LINUX_AIO_LIBAIO
+};
+#endif
+
+/** innodb_flush_method */
+extern ulong srv_file_flush_method;
+
 /** Undo tablespaces starts with space_id. */
 extern uint32_t srv_undo_space_id_start;
 /** The number of UNDO tablespaces that are open and ready to use. */
@@ -319,7 +335,7 @@ struct fil_space_t final
   /** fil_system.spaces chain node */
   fil_space_t *hash= nullptr;
   /** log_sys.get_lsn() of the most recent fil_names_write_if_was_clean().
-  Reset to 0 by fil_names_clear(). Protected by log_sys.mutex.
+  Reset to 0 by fil_names_clear(). Protected by log_sys.latch_have_wr().
   If and only if this is nonzero, the tablespace will be in named_spaces. */
   lsn_t max_lsn= 0;
   /** base node for the chain of data files; multiple entries are
@@ -390,7 +406,7 @@ private:
   bool being_imported= false;
 
   /** Whether any corrupton of this tablespace has been reported */
-  mutable std::atomic_flag is_corrupted{false};
+  mutable std::atomic_flag is_corrupted= ATOMIC_FLAG_INIT;
 
 public:
   /** mutex to protect freed_ranges and last_freed_lsn */
@@ -560,6 +576,24 @@ public:
   void clear_flush() noexcept
   {
     n_pending.fetch_and(~NEEDS_FSYNC, std::memory_order_release);
+  }
+
+  /** Set the STOPPING flags when creating a file,
+  to block premature fil_crypt_find_space_to_rotate() */
+  inline void set_stopped() noexcept
+  {
+    ut_d(uint32_t n=)
+      n_pending.fetch_add(STOPPING + 1, std::memory_order_relaxed);
+    ut_ad(n == CLOSING);
+  }
+
+  /** Clear the STOPPING flags after creating a file */
+  inline void clear_stopped() noexcept
+  {
+    ut_d(uint32_t n=)
+      n_pending.fetch_sub(STOPPING + CLOSING + 1, std::memory_order_relaxed);
+    ut_ad(n & PENDING);
+    ut_ad((n & ~PENDING) == (STOPPING | CLOSING));
   }
 
 private:
@@ -871,8 +905,7 @@ public:
   @param crypt_data      encryption information
   @param mode            encryption mode
   @param opened          whether the tablespace files are open
-  @return pointer to created tablespace, to be filled in with add()
-  @retval nullptr on failure (such as when the same tablespace exists) */
+  @return pointer to created tablespace, to be filled in with add() */
   static fil_space_t *create(uint32_t id, uint32_t flags, bool being_imported,
                              fil_space_crypt_t *crypt_data,
                              fil_encryption_t mode= FIL_ENCRYPTION_DEFAULT,
@@ -890,19 +923,16 @@ public:
   @retval nullptr if the tablespace is missing or inaccessible */
   static fil_space_t *get_for_write(uint32_t id) noexcept;
 
-  /** Add/remove the free page in the freed ranges list.
-  @param[in] offset     page number to be added
-  @param[in] free       true if page to be freed */
-  void free_page(uint32_t offset, bool add=true) noexcept
+  /** Add/remove a page in freed_ranges.
+  @tparam add   true=add, false=remove
+  @param offset page number */
+  template<bool add=true> void free_page(uint32_t offset) noexcept
   {
     std::lock_guard<std::mutex> freed_lock(freed_range_mutex);
     if (add)
-      return freed_ranges.add_value(offset);
-
-    if (freed_ranges.empty())
-      return;
-
-    return freed_ranges.remove_value(offset);
+      freed_ranges.add_value(offset);
+    else
+      freed_ranges.remove_value(offset);
   }
 
   /** Add the range of freed pages */
@@ -1021,6 +1051,12 @@ public:
   @param shutdown called during slow shutdown
   @return error code */
   dberr_t garbage_collect(bool shutdown);
+
+  /** Move InnoDB system tables closer to the start of
+  the tablespace.
+  @return error code
+  @retval DB_SUCCESS on successful operation */
+  dberr_t defragment() noexcept;
 private:
   /** @return whether the file is usable for io() */
   ATTRIBUTE_COLD bool prepare_acquired() noexcept;
@@ -1050,15 +1086,12 @@ struct fil_node_t final
   /** whether the file actually is a raw device or disk partition */
   unsigned is_raw_disk:1;
   /** whether the tablespace discovery is being deferred during crash
-  recovery due to incompletely written page 0 */
+  recovery due to missing file or incompletely written page 0 */
   unsigned deferred:1;
 
   /** size of the file in database pages (0 if not known yet);
   the possible last incomplete megabyte may be ignored if space->id == 0 */
   uint32_t size;
-  /** initial size of the file in database pages;
-  FIL_IBD_FILE_INITIAL_SIZE by default */
-  uint32_t init_size;
   /** maximum size of the file in database pages (0 if unlimited) */
   uint32_t max_size;
   /** whether the file is currently being extended */
@@ -1530,7 +1563,10 @@ extern fil_system_t	fil_system;
 
 inline void fil_space_t::reacquire() noexcept
 {
-  ut_d(uint32_t n=) n_pending.fetch_add(1, std::memory_order_relaxed);
+#ifdef SAFE_MUTEX
+  uint32_t n=
+#endif
+  n_pending.fetch_add(1, std::memory_order_relaxed);
 #ifdef SAFE_MUTEX
   if (mysql_mutex_is_owner(&fil_system.mutex)) return;
   ut_ad(n & PENDING);

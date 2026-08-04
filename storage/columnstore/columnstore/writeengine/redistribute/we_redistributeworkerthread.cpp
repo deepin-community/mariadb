@@ -32,8 +32,7 @@ using namespace std;
 #include "boost/scoped_ptr.hpp"
 #include "boost/scoped_array.hpp"
 #include "boost/thread/mutex.hpp"
-#include "boost/filesystem/path.hpp"
-#include "boost/filesystem/operations.hpp"
+#include "boost/filesystem.hpp"
 using namespace boost;
 
 #include "installdir.h"
@@ -73,8 +72,8 @@ namespace redistribute
 {
 // static variables
 boost::mutex RedistributeWorkerThread::fActionMutex;
-volatile bool RedistributeWorkerThread::fStopAction = false;
-volatile bool RedistributeWorkerThread::fCommitted = false;
+std::atomic<bool> RedistributeWorkerThread::fStopAction{false};
+std::atomic<bool> RedistributeWorkerThread::fCommitted{false};
 string RedistributeWorkerThread::fWesInUse;
 
 RedistributeWorkerThread::RedistributeWorkerThread(ByteStream& bs, IOSocket& ios)
@@ -135,11 +134,10 @@ void RedistributeWorkerThread::handleRequest()
       {
         memcpy(&fPlanEntry, fBs.buf(), sizeof(RedistributePlanEntry));
         fBs.advance(sizeof(RedistributePlanEntry));
-        OamCache::dbRootPMMap_t dbrootToPM = fOamCache->getDBRootToPMMap();
         fMyId.first = fPlanEntry.source;
-        fMyId.second = (*dbrootToPM)[fMyId.first];
+        fMyId.second = fOamCache->getOwnerPM(fMyId.first);
         fPeerId.first = fPlanEntry.destination;
-        fPeerId.second = (*dbrootToPM)[fPeerId.first];
+        fPeerId.second = fOamCache->getOwnerPM(fPeerId.first);
 
         if (grabTableLock() == 0)
         {
@@ -1434,7 +1432,7 @@ void RedistributeWorkerThread::handleDataFinish(SBS& sbs, size_t& size)
   fIOSocket.write(fBs);
 }
 
-void RedistributeWorkerThread::handleDataCommit(SBS& sbs, size_t& size)
+void RedistributeWorkerThread::handleDataCommit(SBS& sbs, size_t& /*size*/)
 {
   size_t ack = 0;
   sbs.reset();
@@ -1446,7 +1444,7 @@ void RedistributeWorkerThread::handleDataCommit(SBS& sbs, size_t& size)
   fIOSocket.write(fBs);
 }
 
-void RedistributeWorkerThread::handleDataAbort(SBS& sbs, size_t& size)
+void RedistributeWorkerThread::handleDataAbort(SBS& sbs, size_t& /*size*/)
 {
   // close open file
   if (fNewFilePtr != NULL)

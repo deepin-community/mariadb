@@ -152,7 +152,7 @@ ColumnInfo::ColumnInfo(Log* logger, int idIn, const JobColumn& columnIn, DBRootE
  , fMaxNumRowsPerSegFile(0)
  , fStore(0)
  , fAutoIncLastValue(0)
- , fSaturatedRowCnt(0)
+ , fSaturatedRowCnt{0}
  , fpTableInfo(pTableInfo)
  , fAutoIncMgr(0)
  , fDbRootExtTrk(pDBRootExtTrk)
@@ -599,7 +599,7 @@ int ColumnInfo::extendColumnNewExtent(bool saveLBIDForCP, uint16_t dbRootNew, ui
   std::string segFileNew;
 
   uint16_t segmentNew = 0;
-  BRM::LBID_t startLbid;
+  BRM::LBID_t startLbid = 0;
 
   char hdr[compress::CompressInterface::HDR_BUF_LEN * 2];
 

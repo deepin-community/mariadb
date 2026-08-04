@@ -1,6 +1,7 @@
 #include "functor_json.h"
 #include "functioncolumn.h"
 #include "constantcolumn.h"
+#include "json_lib.h"
 #include "rowgroup.h"
 using namespace execplan;
 using namespace rowgroup;
@@ -13,7 +14,7 @@ using namespace funcexp::helpers;
 namespace funcexp
 {
 CalpontSystemCatalog::ColType Func_json_exists::operationType(FunctionParm& fp,
-                                                              CalpontSystemCatalog::ColType& resultType)
+                                                              CalpontSystemCatalog::ColType& /*resultType*/)
 {
   return fp[0]->data()->resultType();
 }
@@ -22,16 +23,15 @@ CalpontSystemCatalog::ColType Func_json_exists::operationType(FunctionParm& fp,
  * getBoolVal API definition
  */
 bool Func_json_exists::getBoolVal(Row& row, FunctionParm& fp, bool& isNull,
-                                  CalpontSystemCatalog::ColType& type)
+                                  CalpontSystemCatalog::ColType& /*type*/)
 {
   const auto js = fp[0]->data()->getStrVal(row, isNull);
   if (isNull)
     return false;
 
   int jsErr = 0;
-  json_engine_t jsEg;
-  initJSEngine(jsEg, getCharset(fp[0]), js);
 
+  initJSEngine(jsEg, getCharset(fp[0]), js);
   if (!path.parsed && parseJSPath(path, row, fp[1]))
     goto error;
 

@@ -383,7 +383,7 @@ void SlaveComm::do_createStripeColumnExtents(ByteStream& msg)
   uint16_t tmp32;
   uint16_t dbRoot;
   uint32_t partitionNum;
-  uint16_t segmentNum;
+  uint16_t segmentNum = 0;
   std::vector<CreateStripeColumnExtentsArgIn> cols;
   std::vector<CreateStripeColumnExtentsArgOut> extents;
   ByteStream reply;
@@ -2116,8 +2116,8 @@ int SlaveComm::replayJournal(string prefix)
 
   const char* filename = fName.c_str();
 
-  IDBDataFile* journalf =
-      IDBDataFile::open(IDBPolicy::getType(filename, IDBPolicy::WRITEENG), filename, "rb", 0);
+  std::unique_ptr<IDBDataFile> journalf =
+      std::unique_ptr<IDBDataFile>(IDBDataFile::open(IDBPolicy::getType(filename, IDBPolicy::WRITEENG), filename, "rb", 0));
 
   if (!journalf)
   {

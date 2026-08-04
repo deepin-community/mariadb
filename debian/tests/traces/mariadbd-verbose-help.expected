@@ -6,7 +6,7 @@ Usage: /usr/sbin/mariadbd [OPTIONS]
 
 Default options are read from the following files in the given order:
 /etc/my.cnf /etc/mysql/my.cnf ~/.my.cnf 
-The following groups are read: mysqld server mysqld-11.8 mariadb mariadb-11.8 mariadbd mariadbd-11.8 client-server galera
+The following groups are read: mysqld server mysqld-11.8 mariadb mariadb-11.8 mariadb-11 mariadbd mariadbd-11.8 mariadbd-11 client-server galera
 The following options may be given as the first argument:
 --print-defaults          Print the program argument list and exit.
 --no-defaults             Don't read default options from any option file.
@@ -24,6 +24,10 @@ The following specify which files/extra groups are read (specified before remain
   --alter-algorithm[=name] 
                       Unused. One of: DEFAULT, COPY, INPLACE, NOCOPY, INSTANT.
                       Deprecated, will be removed in a future release.
+  --analyze-max-length=# 
+                      Fields which length in bytes more than this are skipped
+                      by ANALYZE TABLE PERSISTENT unless explicitly listed in
+                      the FOR COLUMNS () clause
   --analyze-sample-percentage=# 
                       Percentage of rows from the table ANALYZE TABLE will
                       sample to collect table statistics. Set to 0 to let
@@ -575,6 +579,10 @@ The following specify which files/extra groups are read (specified before remain
                       flushing happens
   --innodb-adaptive-hash-index 
                       Enable InnoDB adaptive hash index (disabled by default)
+  --innodb-adaptive-hash-index-cells=# 
+                      Number of adaptive hash table cells in each partition;
+                      16381 at start defaults to being derived from
+                      innodb_buffer_pool_size
   --innodb-adaptive-hash-index-parts[=#] 
                       Number of InnoDB Adaptive Hash Index Partitions (default
                       8)
@@ -605,9 +613,8 @@ The following specify which files/extra groups are read (specified before remain
                       FORCE_PLUS_PERMANENT (like FORCE, but the plugin can not
                       be uninstalled).
   --innodb-buffer-pool-chunk-size=# 
-                      Size of a single memory chunk for resizing buffer pool.
-                      Online buffer pool resizing happens at this granularity.
-                      0 means autosize this variable based on buffer pool size
+                      Deprecated parameter with no effect. Deprecated, will be
+                      removed in a future release.
   --innodb-buffer-pool-dump-at-shutdown 
                       Dump the buffer pool into a file named
                       @@innodb_buffer_pool_filename
@@ -621,6 +628,8 @@ The following specify which files/extra groups are read (specified before remain
   --innodb-buffer-pool-filename=name 
                       Filename to/from which to dump/load the InnoDB buffer
                       pool
+  --innodb-buffer-pool-in-core-dump 
+                      Include the buffer pool in core dump
   --innodb-buffer-pool-load-abort 
                       Abort a currently running load of the buffer pool
   --innodb-buffer-pool-load-at-startup 
@@ -633,6 +642,11 @@ The following specify which files/extra groups are read (specified before remain
   --innodb-buffer-pool-size=# 
                       The size of the memory buffer InnoDB uses to cache data
                       and indexes of its tables
+  --innodb-buffer-pool-size-auto-min=# 
+                      Minimum innodb_buffer_pool_size for dynamic shrinking on
+                      memory pressure
+  --innodb-buffer-pool-size-max=# 
+                      Maximum innodb_buffer_pool_size
   --innodb-buffer-pool-stats[=name] 
                       Enable or disable INNODB_BUFFER_POOL_STATS plugin. One
                       of: ON, OFF, FORCE (don't start if the plugin fails to
@@ -741,7 +755,7 @@ The following specify which files/extra groups are read (specified before remain
   --innodb-encryption-rotation-iops=# 
                       Use this many iops for background key rotation
   --innodb-encryption-threads=# 
-                      Number of threads performing background key rotation 
+                      Number of threads performing background key rotation
   --innodb-fast-shutdown[=#] 
                       Speeds up the shutdown process of the InnoDB storage
                       engine. Possible values are 0, 1 (faster), 2
@@ -816,7 +830,7 @@ The following specify which files/extra groups are read (specified before remain
                       FORCE_PLUS_PERMANENT (like FORCE, but the plugin can not
                       be uninstalled).
   --innodb-ft-enable-diag-print 
-                      Whether to enable additional FTS diagnostic printout 
+                      Whether to enable additional FTS diagnostic printout
   --innodb-ft-enable-stopword 
                       Create FTS index with stopword
                       (Defaults to on; use --skip-innodb-ft-enable-stopword to disable.)
@@ -836,7 +850,7 @@ The following specify which files/extra groups are read (specified before remain
                       InnoDB Fulltext search minimum token size in characters
   --innodb-ft-num-word-optimize[=#] 
                       InnoDB Fulltext search number of words to optimize for
-                      each optimize table call 
+                      each optimize table call
   --innodb-ft-result-cache-limit=# 
                       InnoDB Fulltext search query result cache limit in bytes
   --innodb-ft-server-stopword-table[=name] 
@@ -859,6 +873,10 @@ The following specify which files/extra groups are read (specified before remain
                       rate
   --innodb-io-capacity-max=# 
                       Limit to which innodb_io_capacity can be inflated
+  --innodb-linux-aio=name 
+                      Specifies which Linux AIO implementation should be used.
+                      Possible value are "auto" (default) to select io_uring
+                      and fallback to aio, or explicit "io_uring" or "aio"
   --innodb-lock-wait-timeout=# 
                       Timeout in seconds an InnoDB transaction may wait for a
                       lock before being rolled back. The value 100000000 is
@@ -875,6 +893,9 @@ The following specify which files/extra groups are read (specified before remain
                       be uninstalled).
   --innodb-log-buffer-size=# 
                       Redo log buffer size in bytes
+  --innodb-log-checkpoint-now 
+                      Write back dirty pages from the buffer pool and update
+                      the log checkpoint
   --innodb-log-file-buffering 
                       Whether the file system cache for ib_logfile0 is enabled
   --innodb-log-file-mmap 
@@ -888,8 +909,8 @@ The following specify which files/extra groups are read (specified before remain
   --innodb-log-group-home-dir=name 
                       Path to ib_logfile0
   --innodb-log-spin-wait-delay[=#] 
-                      Delay between log buffer spin lock polls (0 to use a
-                      blocking latch)
+                      Deprecated parameter with no effect. Deprecated, will be
+                      removed in a future release.
   --innodb-log-write-ahead-size=# 
                       Redo log write size to avoid read-on-write; must be a
                       power of two
@@ -1158,7 +1179,10 @@ The following specify which files/extra groups are read (specified before remain
                       the only option you need for specifying log files. Sets
                       names for --log-bin, --log-bin-index, --relay-log,
                       --relay-log-index, --general-log-file,
-                      --log-slow-query-file, --log-error-file, and --pid-file
+                      --log-slow-query-file, --log-error-file, and --pid-file.
+                      If log-basename includes a path, the path will apply for
+                      all above variables except pid-file that will use it
+                      without the path
   --log-bin[=name]    Log update queries in binary format. Optional argument
                       should be name for binary log. If not given
                       'datadir'/'log-basename'-bin or 'datadir'/mysql-bin will
@@ -1430,6 +1454,10 @@ The following specify which files/extra groups are read (specified before remain
   --net-write-timeout=# 
                       Number of seconds to wait for a block to be written to a
                       connection before aborting the write
+  --new-mode=name     Used to introduce new behavior to existing MariaDB
+                      versions. Any combination of: FIX_DISK_TMPTABLE_COSTS, 
+                      FIX_INDEX_STATS_FOR_ALL_NULLS, FIX_INDEX_LOOKUP_COST, or
+                      ALL to set all combinations
   --note-verbosity=name 
                       Verbosity level for note-warnings given to the user. See
                       also @@sql_notes. Any combination of: basic, 
@@ -2004,7 +2032,8 @@ The following specify which files/extra groups are read (specified before remain
                       the transaction)
   --show-slave-auth-info 
                       Show user and password in SHOW SLAVE HOSTS on this master
-  --silent-startup    Don't print [Note] to the error log during startup
+  --silent-startup    Don't print [Note] or failed plugin_loads to the error
+                      log during startup
   --skip-grant-tables Start without grant tables. This gives all users FULL
                       ACCESS to all tables
   --skip-host-cache   Don't cache host names
@@ -2453,7 +2482,7 @@ The following specify which files/extra groups are read (specified before remain
                       wsrep_sst_donor as a preferred donor. Note that multiple
                       nodes in a cluster can have the same name
   --wsrep-notify-cmd=name 
-  --wsrep-on          To enable wsrep replication 
+  --wsrep-on          To enable wsrep replication
   --wsrep-provider=name 
                       Path to replication provider library
   --wsrep-provider-options=name 
@@ -2471,6 +2500,8 @@ The following specify which files/extra groups are read (specified before remain
                       statement
   --wsrep-slave-FK-checks 
                       Should slave thread do foreign key constraint checks
+                      (deprecated, has no effect). Deprecated, will be removed
+                      in a future release.
                       (Defaults to on; use --skip-wsrep-slave-FK-checks to disable.)
   --wsrep-slave-UK-checks 
                       Should slave thread do secondary index uniqueness checks
@@ -2488,7 +2519,7 @@ The following specify which files/extra groups are read (specified before remain
   --wsrep-sst-receive-address=name 
                       Address where node is waiting for SST contact
   --wsrep-start-position=name 
-                      global transaction position to start from 
+                      global transaction position to start from
   --wsrep-status-file=name 
                       wsrep status output filename
   --wsrep-sync-wait[=#] 
@@ -2508,6 +2539,7 @@ and boolean options {FALSE|TRUE}                             Value (after readin
 ------------------------------------------------------------ -------------
 allow-suspicious-udfs                                        FALSE
 alter-algorithm                                              DEFAULT
+analyze-max-length                                           4294967295
 analyze-sample-percentage                                    100
 aria-block-size                                              8192
 aria-checkpoint-interval                                     0
@@ -2656,6 +2688,7 @@ innodb                                                       ON
 innodb-adaptive-flushing                                     TRUE
 innodb-adaptive-flushing-lwm                                 10
 innodb-adaptive-hash-index                                   FALSE
+innodb-adaptive-hash-index-cells                             16381
 innodb-adaptive-hash-index-parts                             8
 innodb-alter-copy-bulk                                       TRUE
 innodb-autoextend-increment                                  64
@@ -2668,10 +2701,13 @@ innodb-buffer-pool-dump-at-shutdown                          TRUE
 innodb-buffer-pool-dump-now                                  FALSE
 innodb-buffer-pool-dump-pct                                  25
 innodb-buffer-pool-filename                                  ib_buffer_pool
+innodb-buffer-pool-in-core-dump                              FALSE
 innodb-buffer-pool-load-abort                                FALSE
 innodb-buffer-pool-load-at-startup                           TRUE
 innodb-buffer-pool-load-now                                  FALSE
 innodb-buffer-pool-size                                      134217728
+innodb-buffer-pool-size-auto-min                             0
+innodb-buffer-pool-size-max                                  8796093022208
 innodb-buffer-pool-stats                                     ON
 innodb-checksum-algorithm                                    full_crc32
 innodb-cmp                                                   ON
@@ -2736,10 +2772,12 @@ innodb-immediate-scrub-data-uncompressed                     FALSE
 innodb-instant-alter-column-allowed                          add_drop_reorder
 innodb-io-capacity                                           200
 innodb-io-capacity-max                                       18446744073709551615
+innodb-linux-aio                                             auto
 innodb-lock-wait-timeout                                     50
 innodb-lock-waits                                            ON
 innodb-locks                                                 ON
 innodb-log-buffer-size                                       16777216
+innodb-log-checkpoint-now                                    FALSE
 innodb-log-file-buffering                                    FALSE
 innodb-log-file-mmap                                         TRUE
 innodb-log-file-size                                         100663296
@@ -2918,6 +2956,7 @@ net-buffer-length                                            16384
 net-read-timeout                                             30
 net-retry-count                                              10
 net-write-timeout                                            60
+new-mode                                                     
 note-verbosity                                               basic,explain
 old                                                          FALSE
 old-mode                                                     UTF8_IS_UTF8MB3
@@ -3011,7 +3050,7 @@ performance-schema-setup-objects-size                        -1
 performance-schema-users-size                                -1
 pid-file                                                     /run/mysqld/mysqld.pid
 plugin-dir                                                   /usr/lib/mysql/plugin/
-plugin-maturity                                              beta
+plugin-maturity                                              gamma
 port                                                         3306
 port-open-timeout                                            0
 preload-buffer-size                                          32768
@@ -3167,7 +3206,7 @@ user-variables                                               ON
 userstat                                                     FALSE
 verbose                                                      TRUE
 version                                                      VERSION
-version-comment                                              Debian RELEASE
+version-comment                                              VERSION-COMMENT
 version-compile-machine                                      ARCH
 version-compile-os                                           debian-linux-gnu
 version-malloc-library                                       system

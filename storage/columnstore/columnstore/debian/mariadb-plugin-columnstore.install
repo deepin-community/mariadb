@@ -38,12 +38,12 @@ usr/bin/mcs-stop-controllernode.sh
 usr/bin/mcs-load-brm-from-file
 usr/bin/mcs-load-em
 usr/bin/mcs-shmem-locks
+usr/bin/mcs-oid-client
 usr/bin/mcsGetConfig
 usr/bin/mcsSetConfig
 usr/bin/mycnfUpgrade
 usr/bin/post-mysql-install
 usr/bin/post-mysqld-install
-usr/bin/reset_locks
 usr/bin/rollback
 usr/bin/save_brm
 usr/bin/smcat
@@ -79,6 +79,7 @@ usr/lib/*/libmarias3.so
 usr/lib/*/liboamcpp.so
 usr/lib/*/libquerystats.so
 usr/lib/*/libquerytele.so
+usr/lib/*/librbo.so
 usr/lib/*/libregr.so
 usr/lib/*/librowgroup.so
 usr/lib/*/librwlock.so

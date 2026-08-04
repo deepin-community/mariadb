@@ -580,16 +580,11 @@ uint32_t TupleAggregateStep::nextBand_singleThread(messageqcpp::ByteStream& bs)
 
   if (fEndOfResult)
   {
-    StepTeleStats sts;
-    sts.query_uuid = fQueryUuid;
-    sts.step_uuid = fStepUuid;
-    sts.msg_type = StepTeleStats::ST_SUMMARY;
-    sts.total_units_of_work = sts.units_of_work_completed = 1;
-    sts.rows = fRowsReturned;
+    StepTeleStats sts(fQueryUuid, fStepUuid, StepTeleStats::ST_SUMMARY, 1, 1, fRowsReturned);
     postStepSummaryTele(sts);
 
     // send an empty / error band
-    RGData rgData(fRowGroupOut, 0);
+    RGData rgData(fRowGroupOut, 0U);
     fRowGroupOut.setData(&rgData);
     fRowGroupOut.resetRowGroup(0);
     fRowGroupOut.setStatus(status());
@@ -999,6 +994,7 @@ void TupleAggregateStep::prep1PhaseAggregate(JobInfo& jobInfo, vector<RowGroup>&
 
   // collect the projected column info, prepare for aggregation
   vector<uint32_t> width;
+  width.reserve(keysProj.size());
   map<uint32_t, int> projColPosMap;
 
   for (uint64_t i = 0; i < keysProj.size(); i++)
@@ -1009,6 +1005,7 @@ void TupleAggregateStep::prep1PhaseAggregate(JobInfo& jobInfo, vector<RowGroup>&
 
   // for groupby column
   map<uint32_t, int> groupbyMap;
+  groupBy.reserve(jobInfo.groupByColVec.size() + jobInfo.distinctColVec.size());
 
   for (uint64_t i = 0; i < jobInfo.groupByColVec.size(); i++)
   {
@@ -1034,6 +1031,16 @@ void TupleAggregateStep::prep1PhaseAggregate(JobInfo& jobInfo, vector<RowGroup>&
   // populate the aggregate rowgroup
   AGG_MAP aggFuncMap;
   uint64_t outIdx = 0;
+
+  // Reserve space for all aggregate vectors
+  oidsAgg.reserve(returnedColVec.size());
+  keysAgg.reserve(returnedColVec.size());
+  scaleAgg.reserve(returnedColVec.size());
+  precisionAgg.reserve(returnedColVec.size());
+  typeAgg.reserve(returnedColVec.size());
+  csNumAgg.reserve(returnedColVec.size());
+  widthAgg.reserve(returnedColVec.size());
+  functionVec.reserve(returnedColVec.size());
 
   for (uint64_t i = 0; i < returnedColVec.size(); i++)
   {
@@ -1500,7 +1507,7 @@ void TupleAggregateStep::prep1PhaseAggregate(JobInfo& jobInfo, vector<RowGroup>&
 
   RowGroup aggRG(oidsAgg.size(), posAgg, oidsAgg, keysAgg, typeAgg, csNumAgg, scaleAgg, precisionAgg,
                  jobInfo.stringTableThreshold);
-  SP_ROWAGG_UM_t rowAgg(new RowAggregationUM(groupBy, functionVec, jobInfo.rm, jobInfo.umMemLimit, false));
+  SP_ROWAGG_UM_t rowAgg(new RowAggregationUM(groupBy, functionVec, jobInfo.rm, jobInfo.umMemLimit, jobInfo.hasRollup));
   rowAgg->timeZone(jobInfo.timeZone);
   rowgroups.push_back(aggRG);
   aggregators.push_back(rowAgg);
@@ -1524,6 +1531,7 @@ void TupleAggregateStep::prep1PhaseDistinctAggregate(JobInfo& jobInfo, vector<Ro
   // check if there are any aggregate columns
   vector<pair<uint32_t, int>> aggColVec;
   vector<std::pair<uint32_t, int>>& returnedColVec = jobInfo.returnedColVec;
+  aggColVec.reserve(returnedColVec.size());
 
   for (uint64_t i = 0; i < returnedColVec.size(); i++)
   {
@@ -1571,6 +1579,7 @@ void TupleAggregateStep::prep1PhaseDistinctAggregate(JobInfo& jobInfo, vector<Ro
 
   // collect the projected column info, prepare for aggregation
   vector<uint32_t> width;
+  width.reserve(keysProj.size());
   for (uint64_t i = 0; i < keysProj.size(); i++)
   {
     width.push_back(projRG.getColumnWidth(i));
@@ -1585,6 +1594,7 @@ void TupleAggregateStep::prep1PhaseDistinctAggregate(JobInfo& jobInfo, vector<Ro
     // collect the projected column info, prepare for aggregation
     map<uint32_t, int> projColPosMap;
 
+    widthProj.reserve(keysProj.size());
     for (uint64_t i = 0; i < keysProj.size(); i++)
     {
       projColPosMap.insert(make_pair(keysProj[i], i));
@@ -1593,6 +1603,28 @@ void TupleAggregateStep::prep1PhaseDistinctAggregate(JobInfo& jobInfo, vector<Ro
 
     // column index for aggregate rowgroup
     uint64_t colAgg = 0;
+
+    // Reserve space for all aggregate vectors
+    size_t reserveSize = returnedColVec.size();
+    oidsAgg.reserve(reserveSize);
+    keysAgg.reserve(reserveSize);
+    scaleAgg.reserve(reserveSize);
+    precisionAgg.reserve(reserveSize);
+    typeAgg.reserve(reserveSize);
+    csNumAgg.reserve(reserveSize);
+    widthAgg.reserve(reserveSize);
+    oidsAggDist.reserve(reserveSize);
+    keysAggDist.reserve(reserveSize);
+    scaleAggDist.reserve(reserveSize);
+    precisionAggDist.reserve(reserveSize);
+    typeAggDist.reserve(reserveSize);
+    csNumAggDist.reserve(reserveSize);
+    widthAggDist.reserve(reserveSize);
+    groupBy.reserve(jobInfo.groupByColVec.size() + jobInfo.distinctColVec.size());
+    groupByNoDist.reserve(jobInfo.groupByColVec.size());
+    functionVec1.reserve(reserveSize);
+    functionVec2.reserve(reserveSize);
+    functionNoDistVec.reserve(reserveSize);
 
     // for groupby column
     for (uint64_t i = 0; i < jobInfo.groupByColVec.size(); i++)
@@ -2419,7 +2451,7 @@ void TupleAggregateStep::prep1PhaseDistinctAggregate(JobInfo& jobInfo, vector<Ro
                 throw IDBExcept(emsg, ERR_NOT_GROUPBY_EXPRESSION);
               }
             }  // else
-          }    // switch
+          }  // switch
         }
       }
 
@@ -2924,6 +2956,7 @@ void TupleAggregateStep::prep2PhasesAggregate(JobInfo& jobInfo, vector<RowGroup>
   vector<pair<uint32_t, int>> aggColVec;
   set<uint32_t> avgSet;
   vector<std::pair<uint32_t, int>>& returnedColVec = jobInfo.returnedColVec;
+  aggColVec.reserve(returnedColVec.size());
   // For UDAF
   uint32_t projColsUDAFIdx = 0;
   uint32_t udafcParamIdx = 0;
@@ -2982,6 +3015,7 @@ void TupleAggregateStep::prep2PhasesAggregate(JobInfo& jobInfo, vector<RowGroup>
     // project only unique oids, but they may be repeated in aggregation
     // collect the projected column info, prepare for aggregation
     vector<uint32_t> width;
+    width.reserve(keysProj.size());
     map<uint32_t, int> projColPosMap;
 
     for (uint64_t i = 0; i < keysProj.size(); i++)
@@ -2992,6 +3026,18 @@ void TupleAggregateStep::prep2PhasesAggregate(JobInfo& jobInfo, vector<RowGroup>
 
     // column index for PM aggregate rowgroup
     uint64_t colAggPm = 0;
+
+    // Reserve space for PM aggregate vectors
+    size_t reserveSize = returnedColVec.size() + jobInfo.groupByColVec.size();
+    oidsAggPm.reserve(reserveSize);
+    keysAggPm.reserve(reserveSize);
+    scaleAggPm.reserve(reserveSize);
+    precisionAggPm.reserve(reserveSize);
+    typeAggPm.reserve(reserveSize);
+    csNumAggPm.reserve(reserveSize);
+    widthAggPm.reserve(reserveSize);
+    groupByPm.reserve(jobInfo.groupByColVec.size());
+    functionVecPm.reserve(reserveSize);
 
     // for groupby column
     for (uint64_t i = 0; i < jobInfo.groupByColVec.size(); i++)
@@ -3882,6 +3928,7 @@ void TupleAggregateStep::prep2PhasesDistinctAggregate(JobInfo& jobInfo, vector<R
     // project only unique oids, but they may be repeated in aggregation
     // collect the projected column info, prepare for aggregation
     vector<uint32_t> width;
+    width.reserve(keysProj.size());
     map<uint32_t, int> projColPosMap;
 
     for (uint64_t i = 0; i < keysProj.size(); i++)
@@ -5299,11 +5346,7 @@ void TupleAggregateStep::aggregateRowGroups()
     if (traceOn())
       dlTimes.setFirstReadTime();
 
-    StepTeleStats sts;
-    sts.query_uuid = fQueryUuid;
-    sts.step_uuid = fStepUuid;
-    sts.msg_type = StepTeleStats::ST_START;
-    sts.total_units_of_work = 1;
+    StepTeleStats sts(fQueryUuid, fStepUuid, StepTeleStats::ST_START, 1);
     postStepStartTele(sts);
 
     try
@@ -5351,7 +5394,7 @@ void TupleAggregateStep::aggregateRowGroups()
   }
 }
 
-void TupleAggregateStep::threadedAggregateFinalize(uint32_t threadID)
+void TupleAggregateStep::threadedAggregateFinalize(uint32_t /*threadID*/)
 {
   for (uint32_t i = 0; i < fNumOfBuckets; ++i)
   {
@@ -5427,11 +5470,7 @@ void TupleAggregateStep::threadedAggregateRowGroups(uint32_t threadID)
               if (traceOn())
                 dlTimes.setFirstReadTime();
 
-              StepTeleStats sts;
-              sts.query_uuid = fQueryUuid;
-              sts.step_uuid = fStepUuid;
-              sts.msg_type = StepTeleStats::ST_START;
-              sts.total_units_of_work = 1;
+              StepTeleStats sts(fQueryUuid, fStepUuid, StepTeleStats::ST_START, 1);
               postStepStartTele(sts);
             }
 
@@ -5515,7 +5554,6 @@ void TupleAggregateStep::threadedAggregateRowGroups(uint32_t threadID)
           for (uint32_t i = 0; i < fNumOfBuckets; i++)
           {
             fAggregators[i].reset(fAggregator->clone());
-            fAggregators[i]->clearRollup();
             fAggregators[i]->setInputOutput(fRowGroupIn, &fRowGroupOuts[i]);
           }
         }
@@ -5569,7 +5607,19 @@ void TupleAggregateStep::threadedAggregateRowGroups(uint32_t threadID)
               // The key is the groupby columns, which are the leading columns.
               // TBD This approach could potential
               // put all values in on bucket.
-              uint64_t hash = rowgroup::hashRow(rowIn, hashLens[0] - 1);
+	      // The fAggregator->hasRollup() is true when we perform one-phase
+	      // aggregation and also are doing subtotals' computations.
+	      // Subtotals produce new keys whose hash values may not be in
+	      // the processing bucket. Consider case for key tuples (1,2) and (1,3).
+	      // Their subtotals's keys will be (1, NULL) and (1, NULL)
+	      // but they will be left in their processing buckets and never
+	      // gets aggregated properly.
+	      // Due to this, we put all rows into the same bucket 0 when perfoming
+	      // single-phase aggregation with subtotals.
+	      // For all other cases (single-phase without subtotals and two-phase
+	      // aggregation with and without subtotals) fAggregator->hasRollup() is false.
+	      // In these cases we have full parallel processing as expected.
+              uint64_t hash = fAggregator->hasRollup() ? 0 : rowgroup::hashRow(rowIn, hashLens[0] - 1);
               int bucketID = hash % fNumOfBuckets;
               rowBucketVecs[bucketID][0].emplace_back(rowIn.getPointer(), hash);
               rowIn.nextRow();
@@ -5644,8 +5694,7 @@ void TupleAggregateStep::threadedAggregateRowGroups(uint32_t threadID)
     catch (...)
     {
       handleException(std::current_exception(), logging::tupleAggregateStepErr,
-                      logging::ERR_AGGREGATION_TOO_BIG,
-                      "TupleAggregateStep::threadedAggregateRowGroups()[" + std::to_string(threadID) + "]");
+                      logging::ERR_AGGREGATION_TOO_BIG, "TupleAggregateStep::threadedAggregateRowGroups()");
       fEndOfResult = true;
       fDoneAggregate = true;
     }
@@ -5710,12 +5759,7 @@ void TupleAggregateStep::doAggregate_singleThread()
   if (traceOn())
     printCalTrace();
 
-  StepTeleStats sts;
-  sts.query_uuid = fQueryUuid;
-  sts.step_uuid = fStepUuid;
-  sts.msg_type = StepTeleStats::ST_SUMMARY;
-  sts.total_units_of_work = sts.units_of_work_completed = 1;
-  sts.rows = fRowsReturned;
+  StepTeleStats sts(fQueryUuid, fStepUuid, StepTeleStats::ST_SUMMARY, 1, 1, fRowsReturned);
   postStepSummaryTele(sts);
 
   // Bug 3136, let mini stats to be formatted if traceOn.
@@ -5957,12 +6001,7 @@ uint64_t TupleAggregateStep::doThreadedAggregate(ByteStream& bs, RowGroupDL* dlp
 
   if (fEndOfResult)
   {
-    StepTeleStats sts;
-    sts.query_uuid = fQueryUuid;
-    sts.step_uuid = fStepUuid;
-    sts.msg_type = StepTeleStats::ST_SUMMARY;
-    sts.total_units_of_work = sts.units_of_work_completed = 1;
-    sts.rows = fRowsReturned;
+    StepTeleStats sts(fQueryUuid, fStepUuid, StepTeleStats::ST_SUMMARY, 1, 1, fRowsReturned);
     postStepSummaryTele(sts);
 
     if (dlp)
@@ -5972,7 +6011,7 @@ uint64_t TupleAggregateStep::doThreadedAggregate(ByteStream& bs, RowGroupDL* dlp
     else
     {
       // send an empty / error band
-      RGData rgData(fRowGroupOut, 0);
+      RGData rgData(fRowGroupOut, 0U);
       fRowGroupOut.setData(&rgData);
       fRowGroupOut.resetRowGroup(0);
       fRowGroupOut.setStatus(status());
@@ -6053,15 +6092,9 @@ void TupleAggregateStep::printCalTrace()
 void TupleAggregateStep::formatMiniStats()
 {
   ostringstream oss;
-  oss << "TAS "
-      << "UM "
-      << "- "
-      << "- "
-      << "- "
-      << "- "
-      << "- "
-      << "- " << JSTimeStamp::tsdiffstr(dlTimes.EndOfInputTime(), dlTimes.FirstReadTime()) << " "
-      << fRowsReturned << " ";
+  oss << "TAS " << "UM " << "- " << "- " << "- " << "- " << "- " << "- "
+      << JSTimeStamp::tsdiffstr(dlTimes.EndOfInputTime(), dlTimes.FirstReadTime()) << " " << fRowsReturned
+      << " ";
   fMiniInfo += oss.str();
 }
 

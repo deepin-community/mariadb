@@ -21,12 +21,12 @@
 #include <bitset>
 #include <string>
 #include <stdint.h>
-#include <tr1/unordered_map>
+#include <unordered.h>
 #include <iosfwd>
 #include <boost/shared_ptr.hpp>
 #include <stack>
 #include <vector>
-
+#include "basic/string_utils.h"
 #include "idb_mysql.h"
 #include "ha_mcs_sysvars.h"
 
@@ -35,6 +35,8 @@
 struct st_ha_create_information;
 class ha_columnstore_select_handler;
 class ha_columnstore_derived_handler;
+
+#include "basic/string_utils.h"
 
 #include "configcpp.h"
 #include "idberrorinfo.h"
@@ -93,6 +95,24 @@ enum ClauseType
   ORDER_BY
 };
 
+struct SchemaAndTableName
+{
+  std::string schema;
+  std::string table;
+  bool operator==(const SchemaAndTableName& other) const
+  {
+    return schema == other.schema && table == other.table;
+  }
+};
+
+struct SchemaAndTableNameHash
+{
+  std::size_t operator()(const SchemaAndTableName& k) const
+  {
+    return std::hash<std::string>()(k.schema + k.table);
+  }
+};
+
 typedef std::vector<JoinInfo> JoinInfoVec;
 typedef dmlpackage::ColValuesList ColValuesList;
 typedef dmlpackage::TableValuesMap TableValuesMap;
@@ -100,6 +120,251 @@ typedef std::map<execplan::CalpontSystemCatalog::TableAliasName, std::pair<int, 
 typedef std::tr1::unordered_map<TABLE_LIST*, std::vector<COND*>> TableOnExprList;
 typedef std::tr1::unordered_map<TABLE_LIST*, uint> TableOuterJoinMap;
 
+class ColumnStatistics;
+using MDBColumnStatistics = Column_statistics;
+using ColumnName = std::string;
+using ColumnStatisticsMap = std::unordered_map<ColumnName, ColumnStatistics>;
+using TableStatisticsMap =
+    std::unordered_map<SchemaAndTableName, ColumnStatisticsMap, SchemaAndTableNameHash>;
+
+#if MYSQL_VERSION_ID >= 110406
+class ColumnStatistics
+{
+ public:
+  ColumnStatistics(execplan::SimpleColumn& column, MDBColumnStatistics* mdbStatisticsWithHistogram)
+   : column(column)
+  {
+    Histogram_json_hb* histogram = dynamic_cast<Histogram_json_hb*>(mdbStatisticsWithHistogram->histogram);
+    if (histogram)
+    {
+      histograms.push_back(histogram);
+    }
+    if (mdbStatisticsWithHistogram->min_max_values_are_provided())
+    {
+      minValue = mdbStatisticsWithHistogram->min_value;
+      maxValue = mdbStatisticsWithHistogram->max_value;
+    }
+  }
+  ColumnStatistics() = default;
+
+  static bool hasHistogramOrMinAndMaxRangeValues(MDBColumnStatistics* mdbStatisticsWithHistogram)
+  {
+    return dynamic_cast<Histogram_json_hb*>(mdbStatisticsWithHistogram->histogram) != nullptr ||
+           mdbStatisticsWithHistogram->min_max_values_are_provided();
+  }
+
+  void addHistogram(MDBColumnStatistics* mdbStatisticsWithHistogram)
+  {
+    Histogram_json_hb* histogram = dynamic_cast<Histogram_json_hb*>(mdbStatisticsWithHistogram->histogram);
+    if (histogram)
+    {
+      histograms.push_back(histogram);
+    }
+    if (mdbStatisticsWithHistogram->min_max_values_are_provided())
+    {
+      minValue = mdbStatisticsWithHistogram->min_value;
+      maxValue = mdbStatisticsWithHistogram->max_value;
+    }
+  }
+
+  const Histogram_json_hb* getHistogram() const
+  {
+    if (histograms.empty())
+      return nullptr;
+    return histograms.front();
+  }
+
+  bool hasNonEmptyHistogram() const
+  {
+    auto histogram = getHistogram();
+    return histogram && !histogram->get_json_histogram().empty();
+  }
+
+  bool hasMinAndMaxRangeValues() const
+  {
+    return hasMinValue() && hasMaxValue();
+  }
+
+  execplan::SimpleColumn& getColumn()
+  {
+    return column;
+  }
+
+  bool hasMinValue() const
+  {
+    return minValue != nullptr;
+  }
+
+  bool hasMaxValue() const
+  {
+    return maxValue != nullptr;
+  }
+
+  std::optional<int64_t> getIntMinValue() const
+  {
+    return (minValue) ? std::optional<int64_t>(minValue->val_int()) : std::nullopt;
+  }
+
+  std::optional<uint64_t> getUIntMinValue() const
+  {
+    return (minValue) ? std::optional<uint64_t>(minValue->val_uint()) : std::nullopt;
+  }
+
+  std::optional<int64_t> getIntMaxValue() const
+  {
+    return (maxValue) ? std::optional<int64_t>(maxValue->val_int()) : std::nullopt;
+  }
+
+  std::optional<uint64_t> getUIntMaxValue() const
+  {
+    return (maxValue) ? std::optional<uint64_t>(maxValue->val_uint()) : std::nullopt;
+  }
+
+ private:
+  execplan::SimpleColumn column;
+  std::vector<Histogram_json_hb*> histograms;
+  Field* minValue{nullptr};
+  Field* maxValue{nullptr};
+};
+#else
+class ColumnStatistics
+{
+ public:
+  ColumnStatistics(execplan::SimpleColumn& /*column*/, MDBColumnStatistics* /*mdbStatisticsWithHistogram*/)
+  {
+  }
+  ColumnStatistics() = default;
+
+  static bool hasHistogramOrMinAndMaxRangeValues(MDBColumnStatistics* /*mdbStatisticsWithHistogram*/)
+  {
+    return false;
+  }
+
+  execplan::SimpleColumn& getColumn()
+  {
+    return column;
+  }
+
+  const Histogram_json_hb* getHistogram() const
+  {
+    return nullptr;
+  }
+
+  void addHistogram(MDBColumnStatistics* /*mdbStatisticsWithHistogram*/)
+  {
+  }
+
+  bool hasMinAndMaxRangeValues() const
+  {
+    return false;
+  }
+
+  bool hasNonEmptyHistogram() const
+  {
+    return false;
+  }
+
+  std::optional<int64_t> getIntMinValue() const
+  {
+    return std::nullopt;
+  }
+
+  std::optional<uint64_t> getUIntMinValue() const
+  {
+    return std::nullopt;
+  }
+
+  std::optional<int64_t> getIntMaxValue() const
+  {
+    return std::nullopt;
+  }
+
+  std::optional<uint64_t> getUIntMaxValue() const
+  {
+    return std::nullopt;
+  }
+
+ private:
+  execplan::SimpleColumn column;
+};
+#endif
+
+struct TableStatistics
+{
+  TableStatistics() = default;
+
+  void createOrUpdate(SchemaAndTableName tableName, const char* fieldName, execplan::SimpleColumn& sc,
+                      MDBColumnStatistics* statistics)
+  {
+    if (!ColumnStatistics::hasHistogramOrMinAndMaxRangeValues(statistics))
+    {
+      return;
+    }
+
+    auto tableStatisticsIt = tableStatistics_.find(tableName);
+    {
+      if (tableStatisticsIt == tableStatistics_.end())
+      {
+        tableStatistics_[tableName][fieldName] = {sc, statistics};
+      }
+      else
+      {
+        auto columnStatisticsMapIt = tableStatisticsIt->second.find(fieldName);
+        if (columnStatisticsMapIt == tableStatisticsIt->second.end())
+        {
+          tableStatisticsIt->second[fieldName] = {sc, statistics};
+        }
+        else
+        {
+          columnStatisticsMapIt->second.addHistogram(statistics);
+        }
+      }
+    }
+  }
+
+  std::optional<ColumnStatisticsMap*> findStatisticsForATable(SchemaAndTableName& schemaAndTableName)
+  {
+    auto tableStatisticsIt = tableStatistics_.find(schemaAndTableName);
+
+    if (tableStatisticsIt == tableStatistics_.end())
+    {
+      return std::nullopt;
+    }
+
+    return {&tableStatisticsIt->second};
+  }
+
+  void mergeTableStatistics(const TableStatistics& aTableStatistics)
+  {
+    for (auto& [schemaAndTableName, aColumnStatisticsMap] : aTableStatistics.tableStatistics_)
+    {
+      auto tableStatisticsIt = tableStatistics_.find(schemaAndTableName);
+      if (tableStatisticsIt == tableStatistics_.end())
+      {
+        tableStatistics_[schemaAndTableName] = aColumnStatisticsMap;
+      }
+      else
+      {
+        // Note: This algo overwrites histograms but shouldn't be a problem b/c
+        // statistics can't change.
+        for (auto& [columnName, histogram] : aColumnStatisticsMap)
+        {
+          tableStatisticsIt->second[columnName] = histogram;
+        }
+      }
+    }
+  }
+
+ private:
+  TableStatisticsMap tableStatistics_;
+};
+
+// This structure is used to store MDB AST -> CSEP translation context.
+// There is a column statistics for some columns in a query.
+// As per 23.10.5 "some" means first column of the index in projection list of CSEP
+// satisfies the condition of applyParallelCSEP RBO rule.
+// Note that statistics must be merged from subquery/derived table
+// to the statistics of the outer query.
 struct gp_walk_info
 {
   execplan::CalpontSelectExecutionPlan::ReturnedColumnList returnedCols;
@@ -108,6 +373,7 @@ struct gp_walk_info
   execplan::CalpontSelectExecutionPlan::ReturnedColumnList orderByCols;
   std::vector<Item*> extSelAggColsItems;
   execplan::CalpontSelectExecutionPlan::ColumnMap columnMap;
+  TableStatistics tableStatistics;
   // This vector temporarily hold the projection columns to be added
   // to the returnedCols vector for subquery processing. It will be appended
   // to the end of returnedCols when the processing is finished.
@@ -117,7 +383,8 @@ struct gp_walk_info
   std::vector<execplan::ReturnedColumn*> localCols;
   std::stack<execplan::ReturnedColumn*> rcWorkStack;
   std::stack<execplan::ParseTree*> ptWorkStack;
-  boost::shared_ptr<execplan::SimpleColumn> scsp; // while defined as SSCP, it is used as SRCP, nothing specific to SimpleColumn is used in use sites.
+  boost::shared_ptr<execplan::SimpleColumn> scsp;  // while defined as SSCP, it is used as SRCP, nothing
+                                                   // specific to SimpleColumn is used in use sites.
   uint32_t sessionid;
   bool fatalParseError;
   std::string parseErrorText;
@@ -148,6 +415,7 @@ struct gp_walk_info
   bool aggOnSelect;
   bool hasWindowFunc;
   bool hasSubSelect;
+  bool isRecursiveWithTable = false;
   SubQuery* lastSub;
   std::vector<View*> viewList;
   std::map<std::string, execplan::ParseTree*> derivedTbFilterMap;
@@ -167,7 +435,6 @@ struct gp_walk_info
   bool cs_vtable_is_update_with_derive;
   bool cs_vtable_impossible_where_on_union;
 
-  bool isGroupByHandler;
   long timeZone;
 
   // MCOL-4617 The below 2 fields are used for in-to-exists
@@ -198,28 +465,28 @@ struct gp_walk_info
   SubQuery** subQueriesChain;
 
   gp_walk_info(long timeZone_, SubQuery** subQueriesChain_)
-   : sessionid(0)
+   : tableStatistics({})
+   , sessionid(0)
    , fatalParseError(false)
    , condPush(false)
    , dropCond(false)
    , internalDecimalScale(4)
-   , thd(0)
+   , thd(nullptr)
    , subSelectType(uint64_t(-1))
-   , subQuery(0)
+   , subQuery(nullptr)
    , clauseType(INIT)
    , implicitExplicitGroupBy(false)
    , disableWrapping(false)
    , aggOnSelect(false)
    , hasWindowFunc(false)
    , hasSubSelect(false)
-   , lastSub(0)
+   , lastSub(nullptr)
    , derivedTbCnt(0)
    , recursionLevel(-1)
    , recursionHWM(0)
    , inCaseStmt(false)
    , cs_vtable_is_update_with_derive(false)
    , cs_vtable_impossible_where_on_union(false)
-   , isGroupByHandler(false)
    , timeZone(timeZone_)
    , inSubQueryLHS(nullptr)
    , inSubQueryLHSItem(nullptr)
@@ -230,6 +497,11 @@ struct gp_walk_info
   }
   ~gp_walk_info();
 
+  void mergeTableStatistics(const TableStatistics& tableStatistics);
+  std::optional<ColumnStatisticsMap*> findStatisticsForATable(SchemaAndTableName& schemaAndTableName)
+  {
+    return tableStatistics.findStatisticsForATable(schemaAndTableName);
+  }
 };
 
 struct SubQueryChainHolder;
@@ -239,7 +511,7 @@ struct ext_cond_info
   // circular dependency on header inclusion with ha_subquery.h.
   boost::shared_ptr<SubQueryChainHolder> chainHolder;
   gp_walk_info gwi;
-  ext_cond_info(long timeZone); // needs knowledge on SubQueryChainHolder, will be defined elsewhere
+  ext_cond_info(long timeZone);  // needs knowledge on SubQueryChainHolder, will be defined elsewhere
 };
 
 struct cal_table_info
@@ -250,7 +522,8 @@ struct cal_table_info
     FROM_FILE
   };
 
-  cal_table_info() : tpl_ctx(0), c(0), msTablePtr(0), conn_hndl(0), condInfo(0), moreRows(false)
+  cal_table_info()
+   : tpl_ctx(nullptr), c(0), msTablePtr(nullptr), conn_hndl(nullptr), condInfo(nullptr), moreRows(false)
   {
   }
   sm::sp_cpsm_tplh_t tpl_ctx;
@@ -265,32 +538,6 @@ struct cal_table_info
   bool moreRows;  // are there more rows to consume (b/c of limit)
 };
 
-struct cal_group_info
-{
-  cal_group_info()
-   : groupByFields(0)
-   , groupByTables(0)
-   , groupByWhere(0)
-   , groupByGroup(0)
-   , groupByOrder(0)
-   , groupByHaving(0)
-   , groupByDistinct(false)
-  {
-  }
-  ~cal_group_info()
-  {
-  }
-
-  List<Item>* groupByFields;  // MCOL-1052 SELECT
-  TABLE_LIST* groupByTables;  // MCOL-1052 FROM
-  Item* groupByWhere;         // MCOL-1052 WHERE
-  ORDER* groupByGroup;        // MCOL-1052 GROUP BY
-  ORDER* groupByOrder;        // MCOL-1052 ORDER BY
-  Item* groupByHaving;        // MCOL-1052 HAVING
-  bool groupByDistinct;       // MCOL-1052 DISTINCT
-  std::vector<execplan::ParseTree*> pushedPts;
-};
-
 typedef std::tr1::unordered_map<TABLE*, cal_table_info> CalTableMap;
 typedef std::vector<std::string> ColNameList;
 typedef std::bitset<4096> NullValuesBitset;
@@ -303,7 +550,7 @@ struct cal_connection_info
     ALTER_FIRST_RENAME
   };
   cal_connection_info()
-   : cal_conn_hndl(0)
+   : cal_conn_hndl(nullptr)
    , queryState(0)
    , currentTable(0)
    , traceFlags(0)
@@ -313,7 +560,7 @@ struct cal_connection_info
    , singleInsert(true)
    , isLoaddataInfile(false)
    , isCacheInsert(false)
-   , dmlProc(0)
+   , dmlProc(nullptr)
    , rowsHaveInserted(0)
    , rc(0)
    , tableOid(0)
@@ -322,7 +569,7 @@ struct cal_connection_info
    , expressionId(0)
    , mysqld_pid(getpid())
    , cpimport_pid(0)
-   , filePtr(0)
+   , filePtr(nullptr)
    , headerLength(0)
    , useXbit(false)
    , useCpimport(mcs_use_import_for_batchinsert_mode_t::ON)
@@ -380,6 +627,9 @@ struct cal_connection_info
   bool isCacheInsert;
   std::string extendedStats;
   std::string miniStats;
+  std::string queryPlanOriginal;   // CSEP string before RBO
+  std::string queryPlanOptimized;  // CSEP string after RBO
+  std::string rboAppliedRules;     // Comma-separated list of applied RBO rules
   messageqcpp::MessageQueueClient* dmlProc;
   ha_rows rowsHaveInserted;
   ColNameList colNameList;
@@ -414,7 +664,6 @@ const std::string infinidb_err_msg =
 
 int cp_get_plan(THD* thd, execplan::SCSEP& csep);
 int cp_get_table_plan(THD* thd, execplan::SCSEP& csep, cal_impl_if::cal_table_info& ti, long timeZone);
-int cp_get_group_plan(THD* thd, execplan::SCSEP& csep, cal_impl_if::cal_group_info& gi);
 int cs_get_derived_plan(ha_columnstore_derived_handler* handler, THD* thd, execplan::SCSEP& csep,
                         gp_walk_info& gwi);
 int cs_get_select_plan(ha_columnstore_select_handler* handler, THD* thd, execplan::SCSEP& csep,
@@ -422,30 +671,48 @@ int cs_get_select_plan(ha_columnstore_select_handler* handler, THD* thd, execpla
 int getSelectPlan(gp_walk_info& gwi, SELECT_LEX& select_lex, execplan::SCSEP& csep, bool isUnion = false,
                   bool isSelectHandlerTop = false, bool isSelectLexUnit = false,
                   const std::vector<COND*>& condStack = std::vector<COND*>());
-int getGroupPlan(gp_walk_info& gwi, SELECT_LEX& select_lex, execplan::SCSEP& csep, cal_group_info& gi,
-                 bool isUnion = false);
-void setError(THD* thd, uint32_t errcode, const std::string errmsg, gp_walk_info* gwi);
+void setError(THD* thd, uint32_t errcode, const std::string errmsg, gp_walk_info& gwi);
 void setError(THD* thd, uint32_t errcode, const std::string errmsg);
 void gp_walk(const Item* item, void* arg);
 void clearDeleteStacks(gp_walk_info& gwi);
+
+// RAII guard to unconditionally clean up work stacks when going out of scope.
+class StackCleanupGuard
+{
+ public:
+  explicit StackCleanupGuard(gp_walk_info& gwi) : fgwi(gwi)
+  {
+  }
+  ~StackCleanupGuard()
+  {
+    clearDeleteStacks(fgwi);
+  }
+  StackCleanupGuard(const StackCleanupGuard&) = delete;
+  StackCleanupGuard& operator=(const StackCleanupGuard&) = delete;
+
+ private:
+  gp_walk_info& fgwi;
+};
 void parse_item(Item* item, std::vector<Item_field*>& field_vec, bool& hasNonSupportItem, uint16& parseInfo,
-                gp_walk_info* gwip = NULL);
+                gp_walk_info* gwip = nullptr);
 const std::string bestTableName(const Item_field* ifp);
-bool isMCSTable(TABLE* table_ptr);
-bool isForeignTableUpdate(THD* thd);
-bool isUpdateHasForeignTable(THD* thd);
-bool isMCSTableUpdate(THD* thd);
-bool isMCSTableDelete(THD* thd);
 
 // execution plan util functions prototypes
-execplan::ReturnedColumn* buildReturnedColumn(Item* item, gp_walk_info& gwi, bool& nonSupport,
-                                              bool isRefItem = false);
-execplan::ReturnedColumn* buildFunctionColumn(Item_func* item, gp_walk_info& gwi, bool& nonSupport,
-                                              bool selectBetweenIn = false);
-execplan::ReturnedColumn* buildArithmeticColumn(Item_func* item, gp_walk_info& gwi, bool& nonSupport);
+execplan::ReturnedColumn* buildReturnedColumn(
+    Item* item, gp_walk_info& gwi, bool& nonSupport, bool isRefItem = false,
+    execplan::IDBQueryType queryType = execplan::IDBQueryType::SELECT);
+execplan::ReturnedColumn* buildFunctionColumn(
+    Item_func* item, gp_walk_info& gwi, bool& nonSupport, bool selectBetweenIn = false,
+    execplan::IDBQueryType queryType = execplan::IDBQueryType::SELECT);
+execplan::ReturnedColumn* buildArithmeticColumn(
+    Item_func* item, gp_walk_info& gwi, bool& nonSupport,
+    execplan::IDBQueryType queryType = execplan::IDBQueryType::SELECT);
 execplan::ConstantColumn* buildDecimalColumn(const Item* item, const std::string& str, gp_walk_info& gwi);
-execplan::SimpleColumn* buildSimpleColumn(Item_field* item, gp_walk_info& gwi);
-execplan::FunctionColumn* buildCaseFunction(Item_func* item, gp_walk_info& gwi, bool& nonSupport);
+execplan::SimpleColumn* buildSimpleColumn(Item_field* item, gp_walk_info& gwi,
+                                          execplan::IDBQueryType queryType = execplan::IDBQueryType::SELECT);
+execplan::FunctionColumn* buildCaseFunction(
+    Item_func* item, gp_walk_info& gwi, bool& nonSupport,
+    execplan::IDBQueryType queryType = execplan::IDBQueryType::SELECT);
 execplan::ParseTree* buildParseTree(Item* item, gp_walk_info& gwi, bool& nonSupport);
 execplan::ReturnedColumn* buildAggregateColumn(Item* item, gp_walk_info& gwi);
 execplan::ReturnedColumn* buildWindowFunctionColumn(Item* item, gp_walk_info& gwi, bool& nonSupport);
@@ -455,8 +722,6 @@ void addIntervalArgs(gp_walk_info* gwip, Item_func* ifp, funcexp::FunctionParm& 
 void castCharArgs(gp_walk_info* gwip, Item_func* ifp, funcexp::FunctionParm& functionParms);
 void castDecimalArgs(gp_walk_info* gwip, Item_func* ifp, funcexp::FunctionParm& functionParms);
 void castTypeArgs(gp_walk_info* gwip, Item_func* ifp, funcexp::FunctionParm& functionParms);
-// void parse_item (Item* item, std::vector<Item_field*>& field_vec, bool& hasNonSupportItem, uint16&
-// parseInfo);
 bool isPredicateFunction(Item* item, gp_walk_info* gwip);
 execplan::ParseTree* buildRowPredicate(gp_walk_info* gwip, execplan::RowColumn* lhs, execplan::RowColumn* rhs,
                                        std::string predicateOp);
@@ -474,34 +739,10 @@ execplan::CalpontSystemCatalog::ColType colType_MysqlToIDB(const Item* item);
 execplan::SPTP getIntervalType(gp_walk_info* gwip, int interval_type);
 uint32_t isPseudoColumn(std::string funcName);
 void setDerivedTable(execplan::ParseTree* n);
-execplan::ParseTree* setDerivedFilter(gp_walk_info* gwip, execplan::ParseTree*& n,
-                                      std::map<std::string, execplan::ParseTree*>& obj,
-                                      execplan::CalpontSelectExecutionPlan::SelectList& derivedTbList);
 void derivedTableOptimization(gp_walk_info* gwip, execplan::SCSEP& csep);
 bool buildEqualityPredicate(execplan::ReturnedColumn* lhs, execplan::ReturnedColumn* rhs, gp_walk_info* gwip,
                             boost::shared_ptr<execplan::Operator>& sop, const Item_func::Functype& funcType,
                             const std::vector<Item*>& itemList, bool isInSubs = false);
-
-inline bool isUpdateStatement(const enum_sql_command& command)
-{
-  return ((command == SQLCOM_UPDATE) || (command == SQLCOM_UPDATE_MULTI));
-}
-
-inline bool isDeleteStatement(const enum_sql_command& command)
-{
-  return (command == SQLCOM_DELETE) || (command == SQLCOM_DELETE_MULTI);
-}
-
-inline bool isUpdateOrDeleteStatement(const enum_sql_command& command)
-{
-  return isUpdateStatement(command) || isDeleteStatement(command);
-}
-
-inline bool isDMLStatement(const enum_sql_command& command)
-{
-  return (command == SQLCOM_INSERT || command == SQLCOM_INSERT_SELECT || command == SQLCOM_TRUNCATE ||
-          command == SQLCOM_LOAD || isUpdateOrDeleteStatement(command));
-}
 
 #ifdef DEBUG_WALK_COND
 void debug_walk(const Item* item, void* arg);

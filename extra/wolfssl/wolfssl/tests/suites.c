@@ -1,12 +1,12 @@
 /* suites.c
  *
- * Copyright (C) 2006-2024 wolfSSL Inc.
+ * Copyright (C) 2006-2026 wolfSSL Inc.
  *
  * This file is part of wolfSSL.
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -168,61 +168,172 @@ static int IsValidCipherSuite(const char* line, char *suite, size_t suite_spc)
     return valid;
 }
 
-#ifdef WOLFSSL_HAVE_KYBER
+#if defined(WOLFSSL_HAVE_MLKEM)
+
+#define MATCH_PQC(b, s, l) ((l) == sizeof(s) - 1 && \
+    XSTRNCMP((b), (s), sizeof(s) - 1) == 0)
+
 static int IsKyberLevelAvailable(const char* line)
 {
     int available = 0;
-    const char* find = "--pqc ";
-    const char* begin = strstr(line, find);
-    const char* end;
+    const char* begin = XSTRSTR(line, "--pqc");
+    size_t len = 0;
 
     if (begin != NULL) {
-        begin += 6;
-        end = XSTRSTR(begin, " ");
+        begin += XSTRLEN("--pqc");
+        while (*begin == ' ' || *begin == '\t') {
+            begin++;
+        }
 
-    #ifndef WOLFSSL_NO_ML_KEM
-        if ((size_t)end - (size_t)begin == 10) {
+        if (*begin != '\0') {
+            const char* end = begin;
+            while (*end != '\0' && *end != ' ' && *end != '\t') {
+                end++;
+            }
+            len = (size_t)(end - begin);
+        }
+    }
+
+    if (begin != NULL && len > 0) {
+#ifndef WOLFSSL_NO_ML_KEM
+    #ifndef WOLFSSL_TLS_NO_MLKEM_STANDALONE
         #ifndef WOLFSSL_NO_ML_KEM_512
-            if (XSTRNCMP(begin, "ML_KEM_512", 10) == 0) {
+            if (MATCH_PQC(begin, "ML_KEM_512", len)) {
                 available = 1;
             }
         #endif
         #ifndef WOLFSSL_NO_ML_KEM_768
-            if (XSTRNCMP(begin, "ML_KEM_768", 10) == 0) {
+            if (MATCH_PQC(begin, "ML_KEM_768", len)) {
                 available = 1;
             }
         #endif
-        }
         #ifndef WOLFSSL_NO_ML_KEM_1024
-        if ((size_t)end - (size_t)begin == 11) {
-            if (XSTRNCMP(begin, "ML_KEM_1024", 11) == 0) {
+            if (MATCH_PQC(begin, "ML_KEM_1024", len)) {
                 available = 1;
             }
-        }
         #endif
-    #endif
-    #ifdef WOLFSSL_KYBER_ORIGINAL
-        if ((size_t)end - (size_t)begin == 12) {
-        #ifndef WOLFSSL_NO_KYBER512
-            if (XSTRNCMP(begin, "KYBER_LEVEL1", 12) == 0) {
+    #endif /* WOLFSSL_TLS_NO_MLKEM_STANDALONE */
+    #ifdef WOLFSSL_PQC_HYBRIDS
+        #if !defined(WOLFSSL_NO_ML_KEM_768) && defined(HAVE_ECC)
+            if (MATCH_PQC(begin, "SecP256r1MLKEM768", len)) {
                 available = 1;
             }
+        #endif
+        #if !defined(WOLFSSL_NO_ML_KEM_768) && defined(HAVE_CURVE25519)
+            if (MATCH_PQC(begin, "X25519MLKEM768", len)) {
+                available = 1;
+            }
+        #endif
+        #if !defined(WOLFSSL_NO_ML_KEM_1024) && defined(HAVE_ECC)
+            if (MATCH_PQC(begin, "SecP384r1MLKEM1024", len)) {
+                available = 1;
+            }
+        #endif
+    #endif /* WOLFSSL_PQC_HYBRIDS */
+    #ifdef WOLFSSL_EXTRA_PQC_HYBRIDS
+        #if !defined(WOLFSSL_NO_ML_KEM_512) && defined(HAVE_ECC)
+            if (MATCH_PQC(begin, "SecP256r1MLKEM512", len)) {
+                available = 1;
+            }
+        #ifdef WOLFSSL_ML_KEM_USE_OLD_IDS
+            if (MATCH_PQC(begin, "P256_ML_KEM_512_OLD", len)) {
+                available = 1;
+            }
+        #endif
+        #endif
+        #if !defined(WOLFSSL_NO_ML_KEM_512) && defined(HAVE_CURVE25519)
+            if (MATCH_PQC(begin, "X25519MLKEM512", len)) {
+                available = 1;
+            }
+        #endif
+        #if !defined(WOLFSSL_NO_ML_KEM_768) && defined(HAVE_ECC)
+            if (MATCH_PQC(begin, "SecP384r1MLKEM768", len)) {
+                available = 1;
+            }
+        #ifdef WOLFSSL_ML_KEM_USE_OLD_IDS
+            if (MATCH_PQC(begin, "P384_ML_KEM_768_OLD", len)) {
+                available = 1;
+            }
+        #endif
+        #endif
+        #if !defined(WOLFSSL_NO_ML_KEM_768) && defined(HAVE_CURVE448)
+            if (MATCH_PQC(begin, "X448MLKEM768", len)) {
+                available = 1;
+            }
+        #endif
+        #if !defined(WOLFSSL_NO_ML_KEM_1024) && defined(HAVE_ECC)
+            if (MATCH_PQC(begin, "SecP521r1MLKEM1024", len)) {
+                available = 1;
+            }
+        #ifdef WOLFSSL_ML_KEM_USE_OLD_IDS
+            if (MATCH_PQC(begin, "P521_ML_KEM_1024_OLD", len)) {
+                available = 1;
+            }
+        #endif
+        #endif
+    #endif /* WOLFSSL_EXTRA_PQC_HYBRIDS */
+#endif /* !WOLFSSL_NO_ML_KEM */
+
+#ifdef WOLFSSL_MLKEM_KYBER
+        #ifndef WOLFSSL_NO_KYBER512
+            if (MATCH_PQC(begin, "KYBER_LEVEL1", len)) {
+                available = 1;
+            }
+        #ifdef HAVE_ECC
+            if (MATCH_PQC(begin, "P256_KYBER_LEVEL1", len)) {
+                available = 1;
+            }
+        #endif
         #endif
         #ifndef WOLFSSL_NO_KYBER768
-            if (XSTRNCMP(begin, "KYBER_LEVEL3", 12) == 0) {
+            if (MATCH_PQC(begin, "KYBER_LEVEL3", len)) {
                 available = 1;
             }
+        #ifdef HAVE_ECC
+            if (MATCH_PQC(begin, "P384_KYBER_LEVEL3", len)) {
+                available = 1;
+            }
+            if (MATCH_PQC(begin, "P256_KYBER_LEVEL3", len)) {
+                available = 1;
+            }
+        #endif
         #endif
         #ifndef WOLFSSL_NO_KYBER1024
-            if (XSTRNCMP(begin, "KYBER_LEVEL5", 12) == 0) {
+            if (MATCH_PQC(begin, "KYBER_LEVEL5", len)) {
+                available = 1;
+            }
+        #ifdef HAVE_ECC
+            if (MATCH_PQC(begin, "P521_KYBER_LEVEL5", len)) {
                 available = 1;
             }
         #endif
-        }
-    #endif
+        #endif
+        #if !defined(WOLFSSL_NO_KYBER512) && defined(HAVE_CURVE25519)
+            if (MATCH_PQC(begin, "X25519_KYBER_LEVEL1", len)) {
+                available = 1;
+            }
+        #endif
+        #if !defined(WOLFSSL_NO_KYBER768) && defined(HAVE_CURVE25519)
+            if (MATCH_PQC(begin, "X25519_KYBER_LEVEL3", len)) {
+                available = 1;
+            }
+        #endif
+        #if !defined(WOLFSSL_NO_KYBER768) && defined(HAVE_CURVE448)
+            if (MATCH_PQC(begin, "X448_KYBER_LEVEL3", len)) {
+                available = 1;
+            }
+        #endif
+#endif /* WOLFSSL_MLKEM_KYBER */
     }
 
+#if defined(WOLFSSL_MLKEM_NO_MAKE_KEY) || \
+    defined(WOLFSSL_MLKEM_NO_ENCAPSULATE) || \
+    defined(WOLFSSL_MLKEM_NO_DECAPSULATE)
+    (void)available;
+    return begin == NULL;
+#else
     return (begin == NULL) || available;
+#endif
 }
 #endif
 
@@ -351,6 +462,20 @@ static int IsNoClientCert(const char* line)
 }
 #endif
 
+#if (defined(HAVE_ECC) || defined(HAVE_ED25519) || defined(HAVE_ED448)) && \
+    !defined(NO_RSA) && !defined(NO_CERTS) && !defined(WOLFSSL_NO_CLIENT_AUTH)
+static int IsEcdsaCipherSuiteDefRsaCert(const char* line)
+{
+    int found;
+
+    found  = (strstr(line, "-ECDSA-") != NULL);
+    found &= (strstr(line, "-c ") == NULL);
+    found &= (strstr(line, "-x") == NULL);
+
+    return found;
+}
+#endif
+
 static int execute_test_case(int svr_argc, char** svr_argv,
                              int cli_argc, char** cli_argv,
                              int addNoVerify, int addNonBlocking,
@@ -361,8 +486,8 @@ static int execute_test_case(int svr_argc, char** svr_argv,
     func_args cliArgs = {0, NULL, 0, NULL, NULL, NULL};
     func_args svrArgs = {0, NULL, 0, NULL, NULL, NULL};
 #else
-    func_args cliArgs = {cli_argc, cli_argv, 0, NULL, NULL};
-    func_args svrArgs = {svr_argc, svr_argv, 0, NULL, NULL};
+    func_args cliArgs = {0, NULL, 0, NULL, NULL};
+    func_args svrArgs = {0, NULL, 0, NULL, NULL};
 #endif
 
     tcp_ready   ready;
@@ -379,17 +504,14 @@ static int execute_test_case(int svr_argc, char** svr_argv,
 #ifdef WOLFSSL_NO_CLIENT_AUTH
     int         reqClientCert;
 #endif
-
 #if defined(WOLFSSL_SRTP) && defined(WOLFSSL_COND)
     srtp_test_helper srtp_helper;
 #endif
 
-#if defined(WOLFSSL_TIRTOS) || defined(WOLFSSL_SRTP)
     cliArgs.argc = cli_argc;
     cliArgs.argv = cli_argv;
     svrArgs.argc = svr_argc;
     svrArgs.argv = svr_argv;
-#endif
 
     /* Is Valid Cipher and Version Checks */
     /* build command list for the Is checks below */
@@ -410,7 +532,7 @@ static int execute_test_case(int svr_argc, char** svr_argv,
         #endif
         return NOT_BUILT_IN;
     }
-#ifdef WOLFSSL_HAVE_KYBER
+#ifdef WOLFSSL_HAVE_MLKEM
     if (!IsKyberLevelAvailable(commandLine)) {
         #ifdef DEBUG_SUITE_TESTS
             printf("Kyber level not supported in build: %s\n", commandLine);
@@ -525,6 +647,56 @@ static int execute_test_case(int svr_argc, char** svr_argv,
         svrTestShouldFail = 1;
     }
 
+
+    commandLine[0] = '\0';
+    added = 0;
+    for (i = 0; i < cliArgs.argc; i++) {
+        added += XSTRLEN(cli_argv[i]) + 2;
+        if (added >= MAX_COMMAND_SZ) {
+            printf("client command line too long\n");
+            break;
+        }
+        XSTRLCAT(commandLine, cli_argv[i], sizeof commandLine);
+        XSTRLCAT(commandLine, flagSep, sizeof commandLine);
+    }
+    if (!IsValidCA(commandLine)) {
+        #ifdef DEBUG_SUITE_TESTS
+            printf("certificate %s not supported in build\n", commandLine);
+        #endif
+        return NOT_BUILT_IN;
+    }
+#ifdef WOLFSSL_NO_CLIENT_AUTH
+    if (reqClientCert && IsNoClientCert(commandLine)) {
+        #ifdef DEBUG_SUITE_TESTS
+            printf("client auth on line %s not supported in build\n",
+                   commandLine);
+        #endif
+        return NOT_BUILT_IN;
+    }
+#else
+    if (!IsValidCert(commandLine)) {
+        #ifdef DEBUG_SUITE_TESTS
+            printf("certificate %s not supported in build\n", commandLine);
+        #endif
+        return NOT_BUILT_IN;
+    }
+#endif
+#ifdef NO_CERTS
+    if (IsNoClientCert(commandLine)) {
+        #ifdef DEBUG_SUITE_TESTS
+            printf("certificate %s not supported in build\n", commandLine);
+        #endif
+        return NOT_BUILT_IN;
+    }
+#endif
+#if (defined(HAVE_ECC) || defined(HAVE_ED25519) || defined(HAVE_ED448)) && \
+    !defined(NO_RSA) && !defined(NO_CERTS) && !defined(WOLFSSL_NO_CLIENT_AUTH)
+    if (IsEcdsaCipherSuiteDefRsaCert(commandLine)) {
+        return NOT_BUILT_IN;
+    }
+#endif
+
+
     InitTcpReady(&ready);
 
 #if defined(WOLFSSL_SRTP) && defined(WOLFSSL_COND)
@@ -592,29 +764,6 @@ static int execute_test_case(int svr_argc, char** svr_argv,
         XSTRLCAT(commandLine, cli_argv[i], sizeof commandLine);
         XSTRLCAT(commandLine, flagSep, sizeof commandLine);
     }
-    if (!IsValidCA(commandLine)) {
-        #ifdef DEBUG_SUITE_TESTS
-            printf("certificate %s not supported in build\n", commandLine);
-        #endif
-        return NOT_BUILT_IN;
-    }
-#ifdef WOLFSSL_NO_CLIENT_AUTH
-    if (reqClientCert && IsNoClientCert(commandLine)) {
-        #ifdef DEBUG_SUITE_TESTS
-            printf("client auth on line %s not supported in build\n",
-                   commandLine);
-        #endif
-        return NOT_BUILT_IN;
-    }
-#endif
-#ifdef NO_CERTS
-    if (IsNoClientCert(commandLine)) {
-        #ifdef DEBUG_SUITE_TESTS
-            printf("certificate %s not supported in build\n", commandLine);
-        #endif
-        return NOT_BUILT_IN;
-    }
-#endif
     printf("trying client command line[%d]: %s\n", tests, commandLine);
     tests++;
 
@@ -864,6 +1013,10 @@ int SuiteTest(int argc, char** argv)
     char argv0[3][80];
     char* myArgv[3];
 
+#ifdef WOLFSSL_STATIC_MEMORY
+    byte memory[320000];
+#endif
+
     printf(" Begin Cipher Suite Tests\n");
 
     /* setup */
@@ -872,10 +1025,6 @@ int SuiteTest(int argc, char** argv)
     myArgv[2] = argv0[2];
     args.argv = myArgv;
     XSTRLCPY(argv0[0], "SuiteTest", sizeof(argv0[0]));
-
-#ifdef WOLFSSL_STATIC_MEMORY
-    byte memory[200000];
-#endif
 
     cipherSuiteCtx = wolfSSL_CTX_new(wolfSSLv23_client_method());
     if (cipherSuiteCtx == NULL) {
@@ -979,8 +1128,9 @@ int SuiteTest(int argc, char** argv)
     }
     #endif
     #ifdef HAVE_PQC
-    /* add TLSv13 pq tests */
-    XSTRLCPY(argv0[1], "tests/test-tls13-pq.conf", sizeof(argv0[1]));
+    #ifndef WOLFSSL_TLS_NO_MLKEM_STANDALONE
+    /* add TLSv13 pq standalone tests */
+    XSTRLCPY(argv0[1], "tests/test-tls13-pq-standalone.conf", sizeof(argv0[1]));
     printf("starting TLSv13 post-quantum groups tests\n");
     test_harness(&args);
     if (args.return_code != 0) {
@@ -988,9 +1138,10 @@ int SuiteTest(int argc, char** argv)
         args.return_code = EXIT_FAILURE;
         goto exit;
     }
-    #ifdef HAVE_LIBOQS
-    /* add TLSv13 pq tests */
-    XSTRLCPY(argv0[1], "tests/test-tls13-pq-2.conf", sizeof(argv0[1]));
+    #endif /* !WOLFSSL_TLS_NO_MLKEM_STANDALONE */
+    #ifdef WOLFSSL_PQC_HYBRIDS
+    /* add TLSv13 pq hybrid tests */
+    XSTRLCPY(argv0[1], "tests/test-tls13-pq-hybrid.conf", sizeof(argv0[1]));
     printf("starting TLSv13 post-quantum groups tests\n");
     test_harness(&args);
     if (args.return_code != 0) {
@@ -998,21 +1149,10 @@ int SuiteTest(int argc, char** argv)
         args.return_code = EXIT_FAILURE;
         goto exit;
     }
-    #endif
-    #endif
-    #ifdef HAVE_PQC
-    /* add TLSv13 pq tests */
-    XSTRLCPY(argv0[1], "tests/test-tls13-pq.conf", sizeof(argv0[1]));
-    printf("starting TLSv13 post-quantum groups tests\n");
-    test_harness(&args);
-    if (args.return_code != 0) {
-        printf("error from script %d\n", args.return_code);
-        args.return_code = EXIT_FAILURE;
-        goto exit;
-    }
-    #ifdef HAVE_LIBOQS
-    /* add TLSv13 pq tests */
-    XSTRLCPY(argv0[1], "tests/test-tls13-pq-2.conf", sizeof(argv0[1]));
+    #endif /* WOLFSSL_PQC_HYBRIDS */
+    #ifdef WOLFSSL_EXTRA_PQC_HYBRIDS
+    /* add TLSv13 pq extra hybrid tests */
+    XSTRLCPY(argv0[1], "tests/test-tls13-pq-hybrid-extra.conf", sizeof(argv0[1]));
     printf("starting TLSv13 post-quantum groups tests\n");
     test_harness(&args);
     if (args.return_code != 0) {
@@ -1023,8 +1163,9 @@ int SuiteTest(int argc, char** argv)
     #endif
     #endif
     #if defined(HAVE_PQC) && defined(WOLFSSL_DTLS13)
-    /* add DTLSv13 pq tests */
-    XSTRLCPY(argv0[1], "tests/test-dtls13-pq.conf", sizeof(argv0[1]));
+    #ifndef WOLFSSL_TLS_NO_MLKEM_STANDALONE
+    /* add DTLSv13 pq standalone tests */
+    XSTRLCPY(argv0[1], "tests/test-dtls13-pq-standalone.conf", sizeof(argv0[1]));
     printf("starting DTLSv13 post-quantum groups tests\n");
     test_harness(&args);
     if (args.return_code != 0) {
@@ -1032,20 +1173,10 @@ int SuiteTest(int argc, char** argv)
         args.return_code = EXIT_FAILURE;
         goto exit;
     }
-    #ifdef WOLFSSL_DTLS_CH_FRAG
-    /* add DTLSv13 pq frag tests */
-    XSTRLCPY(argv0[1], "tests/test-dtls13-pq-frag.conf", sizeof(argv0[1]));
-    printf("starting DTLSv13 post-quantum groups tests with fragmentation\n");
-    test_harness(&args);
-    if (args.return_code != 0) {
-        printf("error from script %d\n", args.return_code);
-        args.return_code = EXIT_FAILURE;
-        goto exit;
-    }
-    #endif
-    #ifdef HAVE_LIBOQS
-    /* add DTLSv13 pq 2 tests */
-    XSTRLCPY(argv0[1], "tests/test-dtls13-pq-2.conf", sizeof(argv0[1]));
+    #endif /* !WOLFSSL_TLS_NO_MLKEM_STANDALONE */
+    #ifdef WOLFSSL_EXTRA_PQC_HYBRIDS
+    /* add DTLSv13 pq extra hybrid tests */
+    XSTRLCPY(argv0[1], "tests/test-dtls13-pq-hybrid-extra.conf", sizeof(argv0[1]));
     printf("starting DTLSv13 post-quantum 2 groups tests\n");
     test_harness(&args);
     if (args.return_code != 0) {
@@ -1053,9 +1184,33 @@ int SuiteTest(int argc, char** argv)
         args.return_code = EXIT_FAILURE;
         goto exit;
     }
+    #endif
     #ifdef WOLFSSL_DTLS_CH_FRAG
-    /* add DTLSv13 pq 2 frag tests */
-    XSTRLCPY(argv0[1], "tests/test-dtls13-pq-2-frag.conf", sizeof(argv0[1]));
+    #ifndef WOLFSSL_TLS_NO_MLKEM_STANDALONE
+    /* add DTLSv13 pq standalone frag tests */
+    XSTRLCPY(argv0[1], "tests/test-dtls13-pq-standalone-frag.conf", sizeof(argv0[1]));
+    printf("starting DTLSv13 post-quantum groups tests with fragmentation\n");
+    test_harness(&args);
+    if (args.return_code != 0) {
+        printf("error from script %d\n", args.return_code);
+        args.return_code = EXIT_FAILURE;
+        goto exit;
+    }
+    #endif /* !WOLFSSL_TLS_NO_MLKEM_STANDALONE */
+    #ifdef WOLFSSL_PQC_HYBRIDS
+    /* add DTLSv13 pq hybrid frag tests */
+    XSTRLCPY(argv0[1], "tests/test-dtls13-pq-hybrid-frag.conf", sizeof(argv0[1]));
+    printf("starting DTLSv13 post-quantum 2 groups tests with fragmentation\n");
+    test_harness(&args);
+    if (args.return_code != 0) {
+        printf("error from script %d\n", args.return_code);
+        args.return_code = EXIT_FAILURE;
+        goto exit;
+    }
+    #endif /* WOLFSSL_PQC_HYBRIDS */
+    #ifdef WOLFSSL_EXTRA_PQC_HYBRIDS
+    /* add DTLSv13 pq extra hybrid frag tests */
+    XSTRLCPY(argv0[1], "tests/test-dtls13-pq-hybrid-extra-frag.conf", sizeof(argv0[1]));
     printf("starting DTLSv13 post-quantum 2 groups tests with fragmentation\n");
     test_harness(&args);
     if (args.return_code != 0) {
@@ -1232,7 +1387,7 @@ int SuiteTest(int argc, char** argv)
     }
     XSTRLCPY(argv0[2], "", sizeof(argv0[2]));
 #endif
-#ifdef WOLFSSL_EXTRA_ALERTS
+#if defined(WOLFSSL_EXTRA_ALERTS) && defined(WOLFSSL_AES_256)
     /* failure tests */
     args.argc = 3;
     XSTRLCPY(argv0[1], "tests/test-dtls-fails-cipher.conf", sizeof(argv0[1]));

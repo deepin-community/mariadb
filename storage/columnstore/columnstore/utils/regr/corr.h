@@ -33,11 +33,9 @@
 #include <cstdlib>
 #include <string>
 #include <vector>
-#include <tr1/unordered_map>
+#include <unordered.h>
 
 #include "mcsv1_udaf.h"
-#include "calpontsystemcatalog.h"
-#include "windowfunctioncolumn.h"
 
 #define EXPORT
 
@@ -49,20 +47,20 @@ class corr : public mcsv1_UDAF
 {
  public:
   // Defaults OK
-  corr() : mcsv1_UDAF(){};
-  virtual ~corr(){};
+  corr() : mcsv1_UDAF() {};
+  ~corr() override = default;
 
-  virtual ReturnCode init(mcsv1Context* context, ColumnDatum* colTypes);
+  ReturnCode init(mcsv1Context* context, ColumnDatum* colTypes) override;
 
-  virtual ReturnCode reset(mcsv1Context* context);
+  ReturnCode reset(mcsv1Context* context) override;
 
-  virtual ReturnCode nextValue(mcsv1Context* context, ColumnDatum* valsIn);
+  ReturnCode nextValue(mcsv1Context* context, ColumnDatum* valsIn) override;
 
-  virtual ReturnCode subEvaluate(mcsv1Context* context, const UserData* valIn);
+  ReturnCode subEvaluate(mcsv1Context* context, const UserData* valIn) override;
 
-  virtual ReturnCode evaluate(mcsv1Context* context, static_any::any& valOut);
+  ReturnCode evaluate(mcsv1Context* context, static_any::any& valOut) override;
 
-  virtual ReturnCode dropValue(mcsv1Context* context, ColumnDatum* valsDropped);
+  ReturnCode dropValue(mcsv1Context* context, ColumnDatum* valsDropped) override;
 
  protected:
 };

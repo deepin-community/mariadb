@@ -21,13 +21,17 @@
  *******************************************************************************/
 #pragma once
 
+#include <atomic>
 #include <sys/time.h>
 #include <fstream>
 #include <utility>
 #include <vector>
 
 #include <boost/thread/mutex.hpp>
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
 #include <boost/ptr_container/ptr_vector.hpp>
+#pragma GCC diagnostic pop
 #include <boost/uuid/uuid.hpp>
 
 #include <libmarias3/marias3.h>
@@ -66,10 +70,10 @@ class TableInfo : public WeUIDGID
   //   to read import files.  Comes from
   //   writeBufferSize tag in job xml file
   char fColDelim;             // Used to delimit col values in a row
-  volatile Status fStatusTI;  // Status of table.  Made volatile to
-  //   insure BulkLoad methods can access
-  //   (thru getStatusTI()) correctly w/o
-  //   having to go through a mutex lock.
+  std::atomic<Status> fStatusTI;  // Status of table.  Using atomic to
+  //   ensure BulkLoad methods can access
+  //   correctly across threads with proper
+  //   memory ordering guarantees.
   int fReadBufCount;  // Number of read buffers
   //   (size of fBuffers vector)
   unsigned fNumberOfColumns;  // Number of ColumnInfo objs in this tbl
@@ -82,7 +86,7 @@ class TableInfo : public WeUIDGID
   //   for this table.  Is volatile to
   //   insure parser & reader threads
   //   see the latest value.
-  unsigned fMaxErrorRows;   // Maximum error rows
+  int fMaxErrorRows;   // Maximum error rows
   int fLastBufferId;        // Id of the last buffer
   char* fFileBuffer;        // File buffer passed to setvbuf()
   int fCurrentParseBuffer;  // Id of leading current buffer being
@@ -131,7 +135,7 @@ class TableInfo : public WeUIDGID
                                    // to use for TIMESTAMP data type. For example,
                                    // for EST which is UTC-5:00, offset will be -18000s.
 
-  volatile bool fTableLocked;  // Do we have db table lock
+  std::atomic<bool> fTableLocked;  // Do we have db table lock
 
   bool fReadFromStdin;    // Read import file from STDIN
   bool fReadFromS3;       // Read import file from S3
@@ -145,8 +149,9 @@ class TableInfo : public WeUIDGID
   size_t fS3ParseLength;
   bool fNullStringMode;  // Treat "NULL" as a null value
   char fEnclosedByChar;  // Character to enclose col values
-  char fEscapeChar;      // Escape character used in conjunc-
-  //   tion with fEnclosedByChar
+  char fEscapeChar;      // Escape character used in conjunction with fEnclosedByChar
+  size_t fSkipRows;      // Header rows to skip
+  size_t fSkipRowsCur;   // Header rows left oto skip in the current file
   bool fProcessingBegun;                 // Has processing begun on this tbl
   BulkModeType fBulkMode;                // Distributed bulk mode (1,2, or 3)
   std::string fBRMRptFileName;           // Name of distributed mode rpt file
@@ -217,7 +222,7 @@ class TableInfo : public WeUIDGID
 
   /** @brief Default destructor
    */
-  ~TableInfo();
+  ~TableInfo() override;
 
   /** @brief Acquire the DB table lock for this table
    */
@@ -294,7 +299,7 @@ class TableInfo : public WeUIDGID
 
   /** @brief Get the number of maximum allowed error rows
    */
-  unsigned getMaxErrorRows() const;
+  int getMaxErrorRows() const;
 
   /** @brief retrieve the tuncation as error setting for this
    *  import. When set, this causes char and varchar strings
@@ -305,7 +310,7 @@ class TableInfo : public WeUIDGID
 
   /** @brief set the maximum number of error rows allowed
    */
-  void setMaxErrorRows(const unsigned int maxErrorRows);
+  void setMaxErrorRows(int maxErrorRows);
 
   /** @brief Set mode to treat "NULL" string as NULL value or not.
    */
@@ -330,6 +335,10 @@ class TableInfo : public WeUIDGID
   /** @brief Set escape char to use in conjunction with enclosed by char.
    */
   void setEscapeChar(char esChar);
+
+  /** @brief Set how many header rows should be skipped.
+   */
+  void setSkipRows(size_t skipRows);
 
   /** @brief Has processing begun for this table.
    */
@@ -505,7 +514,7 @@ inline Status TableInfo::getStatusTI() const
   return fStatusTI;
 }
 
-inline unsigned TableInfo::getMaxErrorRows() const
+inline int TableInfo::getMaxErrorRows() const
 {
   return fMaxErrorRows;
 }
@@ -576,6 +585,12 @@ inline void TableInfo::setEscapeChar(char esChar)
   fEscapeChar = esChar;
 }
 
+inline void TableInfo::setSkipRows(size_t skipRows)
+{
+  fSkipRows = skipRows;
+}
+
+
 inline void TableInfo::setFileBufferSize(const int fileBufSize)
 {
   fFileBufSize = fileBufSize;
@@ -616,7 +631,7 @@ inline void TableInfo::setLoadFilesInput(bool bReadFromStdin, bool bReadFromS3,
   fS3Region = s3region;
 }
 
-inline void TableInfo::setMaxErrorRows(const unsigned int maxErrorRows)
+inline void TableInfo::setMaxErrorRows(int maxErrorRows)
 {
   fMaxErrorRows = maxErrorRows;
 }

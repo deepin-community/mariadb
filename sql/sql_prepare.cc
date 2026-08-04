@@ -96,7 +96,7 @@ When one supplies long data for a placeholder:
 #include "sql_cache.h"                          // query_cache_*
 #include "sql_view.h"                          // create_view_precheck
 #include "sql_select.h" // for JOIN
-#include "sql_insert.h" // upgrade_lock_type_for_insert, mysql_prepare_insert
+#include "sql_insert.h" // mysql_prepare_insert
 #include "sql_db.h"     // mysql_opt_change_db, mysql_change_db
 #include "sql_derived.h" // mysql_derived_prepare,
                          // mysql_handle_derived
@@ -414,38 +414,46 @@ static bool send_prep_stmt(Prepared_statement *stmt,
 static ulong get_param_length(uchar **packet, ulong len)
 {
   uchar *pos= *packet;
+  ulong length;
+
   if (len < 1)
     return 0;
   if (*pos < 251)
   {
     (*packet)++;
-    return (ulong) *pos;
+    length= *pos;
   }
-  if (len < 3)
-    return 0;
-  if (*pos == 252)
+  else if (*pos == 252)
   {
+    if (len < 3)
+      return 0;
     (*packet)+=3;
-    return (ulong) uint2korr(pos+1);
+    length= uint2korr(pos+1);
   }
-  if (len < 4)
-    return 0;
-  if (*pos == 253)
+  else if (*pos == 253)
   {
+    if (len < 4)
+      return 0;
     (*packet)+=4;
-    return (ulong) uint3korr(pos+1);
+    length= uint3korr(pos+1);
   }
-  if (len < 5)
+  else
+  {
+    if (len < 9)
+      return 0;
+    (*packet)+=9; // Must be 254 when here
+    /*
+      In our client-server protocol all numbers bigger than 2^24
+      stored as 8 bytes with uint8korr. Here we always know that
+      parameter length is less than 2^32 so don't look at the second
+      4 bytes. But still we need to obey the protocol hence 9 in the
+      assignment above.
+    */
+    length= uint4korr(pos+1);
+  }
+  if (pos + len < *packet + length)
     return 0;
-  (*packet)+=9; // Must be 254 when here
-  /*
-    In our client-server protocol all numbers bigger than 2^24
-    stored as 8 bytes with uint8korr. Here we always know that
-    parameter length is less than 2^4 so don't look at the second
-    4 bytes. But still we need to obey the protocol hence 9 in the
-    assignment above.
-  */
-  return (ulong) uint4korr(pos+1);
+  return length;
 }
 #else
 #define get_param_length(packet, len) len
@@ -660,7 +668,12 @@ void Item_param::set_param_date(uchar **pos, ulong len)
 */
 void Item_param::set_param_time(uchar **pos, ulong len)
 {
-  MYSQL_TIME tm= *((MYSQL_TIME*)*pos);
+  MYSQL_TIME tm;
+  if (len >= sizeof (MYSQL_TIME))
+    tm= *((MYSQL_TIME*)*pos);
+  else
+    set_zero_time(&tm, MYSQL_TIMESTAMP_TIME);
+
   tm.hour+= tm.day * 24;
   tm.day= tm.year= tm.month= 0;
   if (tm.hour > 838)
@@ -675,15 +688,23 @@ void Item_param::set_param_time(uchar **pos, ulong len)
 
 void Item_param::set_param_datetime(uchar **pos, ulong len)
 {
-  MYSQL_TIME tm= *((MYSQL_TIME*)*pos);
+  MYSQL_TIME tm;
+  if (len >= sizeof (MYSQL_TIME))
+    tm= *((MYSQL_TIME*)*pos);
+  else
+    set_zero_time(&tm, MYSQL_TIMESTAMP_DATETIME);
   tm.neg= 0;
   set_time(&tm, MYSQL_TIMESTAMP_DATETIME, MAX_DATETIME_WIDTH);
 }
 
 void Item_param::set_param_date(uchar **pos, ulong len)
 {
-  MYSQL_TIME *to= (MYSQL_TIME*)*pos;
-  set_time(to, MYSQL_TIMESTAMP_DATE, MAX_DATE_WIDTH);
+  MYSQL_TIME tm;
+  if (len >= sizeof (MYSQL_TIME))
+    tm= *((MYSQL_TIME*)*pos);
+  else
+    set_zero_time(&tm, MYSQL_TIMESTAMP_DATE);
+  set_time(&tm, MYSQL_TIMESTAMP_DATE, MAX_DATE_WIDTH);
 }
 #endif /*!EMBEDDED_LIBRARY*/
 
@@ -695,8 +716,6 @@ void Item_param::set_param_str(uchar **pos, ulong len)
     set_null();
   else
   {
-    if (length > len)
-      length= len;
     /*
       We use &my_charset_bin here. Conversion and setting real character
       sets will be done in Item_param::convert_str_value(), after the
@@ -1316,13 +1335,12 @@ static bool mysql_test_insert_common(Prepared_statement *stmt,
   THD *thd= stmt->thd;
   List_iterator_fast<List_item> its(values_list);
   List_item *values;
+  bool cache_results= FALSE;
   DBUG_ENTER("mysql_test_insert_common");
 
   if (insert_precheck(thd, table_list))
     goto error;
 
-  //upgrade_lock_type_for_insert(thd, &table_list->lock_type, duplic,
-  //                             values_list.elements > 1);
   /*
     open temporary memory pool for temporary data allocated by derived
     tables & preparation procedure
@@ -1348,7 +1366,8 @@ static bool mysql_test_insert_common(Prepared_statement *stmt,
 
     if (mysql_prepare_insert(thd, table_list, fields, values, update_fields,
                              update_values, duplic, ignore,
-                             &unused_conds, FALSE))
+                             &unused_conds, FALSE,
+                             &cache_results))
       goto error;
 
     value_count= values->elements;
@@ -1450,13 +1469,15 @@ static int mysql_test_select(Prepared_statement *stmt,
 
   lex->first_select_lex()->context.resolve_in_select_list= TRUE;
 
-  privilege_t privilege(lex->exchange ? SELECT_ACL | FILE_ACL : SELECT_ACL);
+  if (lex->exchange && check_global_access(thd, FILE_ACL, false))
+    goto error;
+
   if (tables)
   {
-    if (check_table_access(thd, privilege, tables, FALSE, UINT_MAX, FALSE))
+    if (check_table_access(thd, SELECT_ACL, tables, FALSE, UINT_MAX, FALSE))
       goto error;
   }
-  else if (check_access(thd, privilege, any_db.str, NULL, NULL, 0, 0))
+  else if (check_access(thd, SELECT_ACL, any_db.str, NULL, NULL, 0, 0))
     goto error;
 
   if (!lex->result && !(lex->result= new (stmt->mem_root) select_send(thd)))
@@ -1479,6 +1500,10 @@ static int mysql_test_select(Prepared_statement *stmt,
   */
   if (unit->prepare(unit->derived, 0, 0))
     goto error;
+
+  if (thd->lex->prepare_unreferenced_in_with_clauses())
+    goto error;
+
   if (!lex->describe && !thd->lex->analyze_stmt && !stmt->is_sql_prepare())
   {
     /* Make copy of item list, as change_columns may change it */
@@ -2241,18 +2266,8 @@ static bool check_prepared_statement(Prepared_statement *stmt)
   }
 
 #ifdef WITH_WSREP
-    if (wsrep_sync_wait(thd, sql_command))
-      goto error;
-    if (!stmt->is_sql_prepare())
-    {
-      wsrep_after_command_before_result(thd);
-      if (wsrep_current_error(thd))
-      {
-        wsrep_override_error(thd, wsrep_current_error(thd),
-                             wsrep_current_error_status(thd));
-        goto error;
-      }
-    }
+  if (wsrep_sync_wait(thd, sql_command))
+    goto error;
 #endif
   switch (sql_command) {
   case SQLCOM_REPLACE:
@@ -2454,6 +2469,20 @@ static bool check_prepared_statement(Prepared_statement *stmt)
   default:
     break;
   }
+
+#ifdef WITH_WSREP
+  if (!stmt->is_sql_prepare())
+  {
+    wsrep_after_command_before_result(thd);
+    if (wsrep_current_error(thd))
+    {
+      wsrep_override_error(thd, wsrep_current_error(thd),
+                           wsrep_current_error_status(thd));
+      goto error;
+    }
+  }
+#endif
+
   if (res == 0)
   {
     if (!stmt->is_sql_prepare())
@@ -3507,6 +3536,9 @@ void mysqld_stmt_fetch(THD *thd, char *packet, uint packet_length)
 
   cursor->fetch(num_rows);
 
+  if (!thd->get_sent_row_count())
+    status_var_increment(thd->status_var.empty_queries);
+
   if (!cursor->is_open())
   {
     stmt->close_cursor();
@@ -3688,8 +3720,9 @@ void mysql_stmt_get_longdata(THD *thd, char *packet, ulong packet_length)
     /* Error will be sent in execute call */
     stmt->state= Query_arena::STMT_ERROR;
     stmt->last_errno= ER_WRONG_ARGUMENTS;
-    sprintf(stmt->last_error, ER_THD(thd, ER_WRONG_ARGUMENTS),
-            "mysqld_stmt_send_long_data");
+    snprintf(stmt->last_error, sizeof(stmt->last_error),
+             ER_THD(thd, ER_WRONG_ARGUMENTS),
+             "mysqld_stmt_send_long_data");
     DBUG_VOID_RETURN;
   }
 #endif
@@ -4348,6 +4381,8 @@ Prepared_statement::set_parameters(String *expanded_query,
     res= set_params_data(this, expanded_query);
 #endif
   }
+  lex->default_used= thd->lex->default_used;
+  thd->lex->default_used= false;
   if (res)
   {
     my_error(ER_WRONG_ARGUMENTS, MYF(0),
@@ -4572,6 +4607,18 @@ Prepared_statement::execute_bulk_loop(String *expanded_query,
     DBUG_PRINT("error", ("Command is not supported in bulk execution."));
     my_error(ER_UNSUPPORTED_PS, MYF(0));
     goto err;
+  }
+
+  if (lex->needs_reprepare)
+  {
+    /*
+      Something has happened on previous execution that requires us to
+      re-prepare before we try to execute.
+    */
+    lex->needs_reprepare= false;
+    error= reprepare();
+    if (error)
+      goto err;
   }
 
   if (send_unit_results && thd->init_collecting_unit_results())
@@ -5071,7 +5118,6 @@ bool Prepared_statement::execute(String *expanded_query, bool open_cursor)
       thd->used|= m_prepare_time_thd_used_flags;
       error= mysql_execute_command(thd, true);
       MYSQL_QUERY_EXEC_DONE(error);
-      thd->update_server_status();
     }
     else
     {
@@ -5080,6 +5126,7 @@ bool Prepared_statement::execute(String *expanded_query, bool open_cursor)
       thd->update_stats();
       qc_executed= TRUE;
     }
+    thd->update_server_status();
   }
 
   /*
@@ -5102,6 +5149,11 @@ bool Prepared_statement::execute(String *expanded_query, bool open_cursor)
       See the next comment block for more details.
     */
     cleanup_stmt(false);
+
+  mysql_audit_general(thd, MYSQL_AUDIT_GENERAL_STATUS,
+                      thd->get_stmt_da()->is_error() ?
+                      thd->get_stmt_da()->sql_errno() : 0,
+                      command_name[thd->get_command()].str);
 
   /*
     Log the statement to slow query log if it passes filtering.
@@ -5481,8 +5533,8 @@ public:
 
   my_bool do_log_bin;
 
-  Protocol_local(THD *thd_arg, THD *new_thd_arg, ulong prealloc) :
-    Protocol_text(thd_arg, prealloc),
+  Protocol_local(THD *thd_arg, THD *new_thd_arg) :
+    Protocol_text(thd_arg),
     cur_data(0), first_data(0), data_tail(&first_data), alloc(0),
     new_thd(new_thd_arg), do_log_bin(FALSE)
   {}
@@ -6284,6 +6336,7 @@ extern "C" MYSQL *mysql_real_connect_local(MYSQL *mysql)
     new_thd->variables.wsrep_on= 0;
     new_thd->client_capabilities= client_flag;
     new_thd->variables.sql_log_bin= 0;
+    new_thd->affected_rows= 0;
     new_thd->set_binlog_bit();
     /*
       TOSO: decide if we should turn the auditing off
@@ -6298,7 +6351,7 @@ extern "C" MYSQL *mysql_real_connect_local(MYSQL *mysql)
   else
     new_thd= NULL;
 
-  p= new Protocol_local(thd_orig, new_thd, 0);
+  p= new Protocol_local(thd_orig, new_thd);
   if (new_thd)
     new_thd->protocol= p;
   else

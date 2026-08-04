@@ -16,6 +16,10 @@ The following specify which files/extra groups are read (specified before remain
  --alter-algorithm[=name] 
  Unused. One of: DEFAULT, COPY, INPLACE, NOCOPY, INSTANT.
  Deprecated, will be removed in a future release.
+ --analyze-max-length=# 
+ Fields which length in bytes more than this are skipped
+ by ANALYZE TABLE PERSISTENT unless explicitly listed in
+ the FOR COLUMNS () clause
  --analyze-sample-percentage=# 
  Percentage of rows from the table ANALYZE TABLE will
  sample to collect table statistics. Set to 0 to let
@@ -495,7 +499,10 @@ The following specify which files/extra groups are read (specified before remain
  the only option you need for specifying log files. Sets
  names for --log-bin, --log-bin-index, --relay-log,
  --relay-log-index, --general-log-file,
- --log-slow-query-file, --log-error-file, and --pid-file
+ --log-slow-query-file, --log-error-file, and --pid-file.
+ If log-basename includes a path, the path will apply for
+ all above variables except pid-file that will use it
+ without the path
  --log-bin[=name]    Log update queries in binary format. Optional argument
  should be name for binary log. If not given
  'datadir'/'log-basename'-bin or 'datadir'/mysql-bin will
@@ -767,6 +774,10 @@ The following specify which files/extra groups are read (specified before remain
  --net-write-timeout=# 
  Number of seconds to wait for a block to be written to a
  connection before aborting the write
+ --new-mode=name     Used to introduce new behavior to existing MariaDB
+ versions. Any combination of: FIX_DISK_TMPTABLE_COSTS, 
+ FIX_INDEX_STATS_FOR_ALL_NULLS, FIX_INDEX_LOOKUP_COST, or
+ ALL to set all combinations
  --note-verbosity=name 
  Verbosity level for note-warnings given to the user. See
  also @@sql_notes. Any combination of: basic, 
@@ -1332,7 +1343,8 @@ The following specify which files/extra groups are read (specified before remain
  the transaction)
  --show-slave-auth-info 
  Show user and password in SHOW SLAVE HOSTS on this master
- --silent-startup    Don't print [Note] to the error log during startup
+ --silent-startup    Don't print [Note] or failed plugin_loads to the error
+ log during startup
  --skip-grant-tables Start without grant tables. This gives all users FULL
  ACCESS to all tables
  --skip-host-cache   Don't cache host names
@@ -1854,6 +1866,7 @@ net-buffer-length 16384
 net-read-timeout 30
 net-retry-count 10
 net-write-timeout 60
+new-mode 
 note-verbosity basic,explain
 old FALSE
 old-mode UTF8_IS_UTF8MB3
@@ -2057,7 +2070,6 @@ thread-pool-oversubscribe 3
 thread-pool-prio-kickup-timer 1000
 thread-pool-priority auto
 thread-pool-stall-limit 500
-thread-stack 299008
 tmp-disk-table-size 18446744073709551615
 tmp-memory-table-size 16777216
 tmp-table-size 16777216

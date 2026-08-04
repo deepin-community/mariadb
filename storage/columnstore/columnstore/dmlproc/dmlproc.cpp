@@ -25,8 +25,6 @@
 #include <string>
 #include <set>
 #include <clocale>
-//#include "boost/filesystem/operations.hpp"
-//#include "boost/filesystem/path.hpp"
 using namespace std;
 
 #include "liboamcpp.h"
@@ -123,7 +121,7 @@ class ServiceDMLProc : public Service, public Opt
     return Service::Parent();
   }
 
-  void log(logging::LOG_TYPE type, const std::string& str)
+  void log(logging::LOG_TYPE /*type*/, const std::string& str)
   {
     LoggingID logid(23, 0, 0);
     Message::Args args;
@@ -255,7 +253,6 @@ void rollbackAll(DBRM* dbrm)
   message5.format(args5);
   ml.logInfoMessage(message5);
   OamCache* oamcache = OamCache::makeOamCache();
-  OamCache::dbRootPMMap_t dbRootPMMap = oamcache->getDBRootToPMMap();
   int errorTxn = 0;
 
   for (i = 0; i < tableLocks.size(); i++)
@@ -395,7 +392,7 @@ void rollbackAll(DBRM* dbrm)
 
       try
       {
-        rollbackProcessor.processBulkRollback(tableLocks[i], dbrm, uniqueId, dbRootPMMap, lockReleased);
+        rollbackProcessor.processBulkRollback(tableLocks[i], dbrm, uniqueId, oamcache, lockReleased);
         ostringstream oss;
         oss << "DMLProc started bulkrollback on table OID " << tableLocks[i].tableOID << " and table lock id "
             << tableLocks[i].id << " finished and tablelock is released.";

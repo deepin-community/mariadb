@@ -104,8 +104,8 @@ endif
 	    -DCMAKE_BUILD_TYPE=RelWithDebInfo \
 	    $(CMAKEFLAGS) \
 	    $(if $(filter $(DEB_BUILD_ARCH),$(DEB_HOST_ARCH)),,-DIMPORT_EXECUTABLES=$(CURDIR)/builddir-native/import_executables.cmake) \
-	    -DCOMPILATION_COMMENT="$(DEB_VENDOR) $(RELEASE)" \
-	    -DMYSQL_SERVER_SUFFIX="-$(DEB_VERSION_REVISION)" \
+	    -DCOMPILATION_COMMENT="-- Please help get to 10k stars at https://github.com/MariaDB/Server" \
+	    -DMYSQL_SERVER_SUFFIX="-$(DEB_VERSION_REVISION) from $(DEB_VENDOR)" \
 	    -DSYSTEM_TYPE="debian-$(DEB_HOST_GNU_SYSTEM)" \
 	    -DBUILD_CONFIG=mysql_release \
 	    -DCONC_DEFAULT_CHARSET=utf8mb4 \
@@ -114,6 +114,7 @@ endif
 	    -DWITH_NUMA=AUTO \
 	    -DIGNORE_AIO_CHECK=ON \
 	    -DWITH_URING=ON \
+	    -DWITH_LIBAIO=ON \
 	    -DWITH_INNODB_SNAPPY=ON \
 	    -DHAVE_SYSTEM_LIBFMT_EXITCODE=0 \
 	    -DWITH_SBOM=NO \
@@ -167,11 +168,6 @@ override_dh_auto_install:
 	# If mariadb-test package is removed, also remove most of it's files
 	grep --quiet "Package: mariadb-test" debian/control || rm -rf $(TMP)/usr/share/mariadb/mariadb-test
 
-	# Delete lone compiled binary that that does not belong in the
-	# mariadb-test-data package and which seems hard to move
-	# https://jira.mariadb.org/browse/MDEV-21654
-	rm -rf $(TMP)/usr/share/mariadb/mariadb-test/suite/plugins/pam/pam_mariadb_mtr.so
-
 	# Delete private files from libraries so they don't get shipped in the -dev packages
 	rm -r $(TMP)/usr/include/mariadb/server/private
 
@@ -221,7 +217,7 @@ ifneq (,$(filter linux,$(DEB_HOST_ARCH_OS)))
 	dh_missing --list-missing
 endif
 
-override_dh_installinit-arch:
+override_dh_installinit:
 	dh_installinit --name=mariadb
 
 # Use custom server version string variable

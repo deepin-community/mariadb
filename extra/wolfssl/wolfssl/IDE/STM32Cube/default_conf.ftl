@@ -75,84 +75,138 @@ extern ${variable.value} ${variable.name};
     #define WOLFSSL_STM32WB
     #define WOLFSSL_STM32_PKA
     #undef  NO_STM32_CRYPTO
+    #ifndef HAL_CONSOLE_UART
     #define HAL_CONSOLE_UART huart1
+    #endif
+#elif defined(STM32WBA52xx)
+    #define WOLFSSL_STM32WBA
+    #define WOLFSSL_STM32_PKA
+    #undef  NO_STM32_HASH
+    #undef  NO_STM32_CRYPTO
+    /* NUCLEO-WBA52CG USART1 (TX=PB12 / RX=PA8) */
+    #ifndef HAL_CONSOLE_UART
+    #define HAL_CONSOLE_UART huart1
+    #endif
 #elif defined(STM32WL55xx)
     #define WOLFSSL_STM32WL
     #define WOLFSSL_STM32_PKA
     #undef  NO_STM32_CRYPTO
+    #ifndef HAL_CONSOLE_UART
     #define HAL_CONSOLE_UART huart2
+    #endif
 #elif defined(STM32F407xx)
     #define WOLFSSL_STM32F4
+    #ifndef HAL_CONSOLE_UART
     #define HAL_CONSOLE_UART huart2
-#elif defined(STM32F437xx)
+    #endif
+#elif defined(STM32F437xx) || defined(STM32F439xx)
     #define WOLFSSL_STM32F4
     #undef  NO_STM32_HASH
     #undef  NO_STM32_CRYPTO
     #define STM32_HAL_V2
-    #define HAL_CONSOLE_UART huart4
+    #ifndef HAL_CONSOLE_UART
+        #ifdef STM32F439xx
+        #define HAL_CONSOLE_UART huart3
+        #else
+        #define HAL_CONSOLE_UART huart4
+        #endif
+    #endif
 #elif defined(STM32F777xx)
     #define WOLFSSL_STM32F7
     #undef  NO_STM32_HASH
     #undef  NO_STM32_CRYPTO
     #define STM32_HAL_V2
+    #ifndef HAL_CONSOLE_UART
     #define HAL_CONSOLE_UART huart2
+    #endif
 #elif defined(STM32F756xx)
     #define WOLFSSL_STM32F7
     #undef  NO_STM32_HASH
     #undef  NO_STM32_CRYPTO
     #define STM32_HAL_V2
+    #ifndef HAL_CONSOLE_UART
     #define HAL_CONSOLE_UART huart3
+    #endif
+#elif defined(STM32H7S3xx)
+    #define WOLFSSL_STM32H7S
+    #undef  NO_STM32_HASH
+    #undef  NO_STM32_CRYPTO
+    #define WOLFSSL_STM32_PKA
+    #ifndef HAL_CONSOLE_UART
+    #define HAL_CONSOLE_UART huart3
+    #endif
 #elif defined(STM32H753xx)
     #define WOLFSSL_STM32H7
     #undef  NO_STM32_HASH
     #undef  NO_STM32_CRYPTO
+    #ifndef HAL_CONSOLE_UART
     #define HAL_CONSOLE_UART huart3
+    #endif
 #elif defined(STM32H723xx) || defined(STM32H725xx) || defined(STM32H743xx)
     #define WOLFSSL_STM32H7
+    #ifndef HAL_CONSOLE_UART
     #define HAL_CONSOLE_UART huart3
+    #endif
 #elif defined(STM32L4A6xx)
     #define WOLFSSL_STM32L4
     #undef  NO_STM32_HASH
     #undef  NO_STM32_CRYPTO
+    #ifndef HAL_CONSOLE_UART
     #define HAL_CONSOLE_UART hlpuart1
+    #endif
 #elif defined(STM32L475xx)
     #define WOLFSSL_STM32L4
+    #ifndef HAL_CONSOLE_UART
     #define HAL_CONSOLE_UART huart1
+    #endif
 #elif defined(STM32L562xx)
     #define WOLFSSL_STM32L5
     #define WOLFSSL_STM32_PKA
     #undef  NO_STM32_HASH
     #undef  NO_STM32_CRYPTO
+    #ifndef HAL_CONSOLE_UART
     #define HAL_CONSOLE_UART huart1
+    #endif
 #elif defined(STM32L552xx)
     #define WOLFSSL_STM32L5
     #undef  NO_STM32_HASH
+    #ifndef HAL_CONSOLE_UART
     #define HAL_CONSOLE_UART hlpuart1
+    #endif
 #elif defined(STM32F207xx)
     #define WOLFSSL_STM32F2
+    #ifndef HAL_CONSOLE_UART
     #define HAL_CONSOLE_UART huart3
+    #endif
 #elif defined(STM32F217xx)
     #define WOLFSSL_STM32F2
+    #ifndef HAL_CONSOLE_UART
     #define HAL_CONSOLE_UART huart2
+    #endif
 #elif defined(STM32F107xC)
     #define WOLFSSL_STM32F1
-    #define HAL_CONSOLE_UART huart4
     #define NO_STM32_RNG
+    #ifndef HAL_CONSOLE_UART
+    #define HAL_CONSOLE_UART huart4
+    #endif
 #elif defined(STM32F401xE)
     #define WOLFSSL_STM32F4
-    #define HAL_CONSOLE_UART huart2
     #define NO_STM32_RNG
     #define WOLFSSL_GENSEED_FORTEST /* no HW RNG is available use test seed */
+    #ifndef HAL_CONSOLE_UART
+    #define HAL_CONSOLE_UART huart2
+    #endif
 #elif defined(STM32G071xx)
     #define WOLFSSL_STM32G0
-    #define HAL_CONSOLE_UART huart2
     #define NO_STM32_RNG
     #define WOLFSSL_GENSEED_FORTEST /* no HW RNG is available use test seed */
+    #ifndef HAL_CONSOLE_UART
+    #define HAL_CONSOLE_UART huart2
+    #endif
 #elif defined(STM32G491xx)
     #define WOLFSSL_STM32G4
     #define HAL_CONSOLE_UART hlpuart1
 #elif defined(STM32U575xx) || defined(STM32U585xx) || defined(STM32U5A9xx)
-    #define HAL_CONSOLE_UART huart1
     #define WOLFSSL_STM32U5
     #define STM32_HAL_V2
     #if defined(STM32U585xx) || defined(STM32U5A9xx)
@@ -160,19 +214,36 @@ extern ${variable.value} ${variable.name};
         #undef  NO_STM32_CRYPTO
         #define WOLFSSL_STM32_PKA
     #endif
+    #ifndef HAL_CONSOLE_UART
+    #define HAL_CONSOLE_UART huart1
+    #endif
 #elif defined(STM32H563xx)
     #define WOLFSSL_STM32H5
-    #define HAL_CONSOLE_UART huart3
     #define STM32_HAL_V2
     #undef  NO_STM32_HASH
+    #define WOLFSSL_STM32_PKA
+    #ifndef HAL_CONSOLE_UART
+    #define HAL_CONSOLE_UART huart3
+    #endif
 #elif defined(STM32MP135Fxx)
     #define WOLFSSL_STM32MP13
-    #define HAL_CONSOLE_UART huart4
     #define STM32_HAL_V2
     #undef NO_STM32_HASH
     #undef NO_STM32_CRYPTO
     #define WOLFSSL_STM32_PKA
     #define WOLFSSL_STM32_PKA_V2
+    #ifndef HAL_CONSOLE_UART
+    #define HAL_CONSOLE_UART huart4
+    #endif
+#elif defined(STM32N657xx)
+    #define WOLFSSL_STM32N6
+    #define STM32_HAL_V2
+    #undef NO_STM32_HASH
+    #undef NO_STM32_CRYPTO
+    #define WOLFSSL_STM32_PKA
+    #ifndef HAL_CONSOLE_UART
+    #define HAL_CONSOLE_UART huart1
+    #endif
 #else
     #warning Please define a hardware platform!
     /* This means there is not a pre-defined platform for your board/CPU */
@@ -186,16 +257,19 @@ extern ${variable.value} ${variable.name};
     /* Debug UART used for printf */
     /* The UART interface number varies for each board/CPU */
     /* Typically this is the UART attached to the ST-Link USB CDC UART port */
+    #ifndef HAL_CONSOLE_UART
     #define HAL_CONSOLE_UART huart4
+    #endif
 
     /* Hardware Crypto - uncomment as available on hardware */
+    //#define STM32_HAL_V2
     //#define WOLFSSL_STM32_PKA
+    //#define WOLFSSL_STM32_PKA_V2
     //#define NO_STM32_RNG
     //#undef  NO_STM32_HASH
     //#undef  NO_STM32_CRYPTO
     /* if no HW RNG is available use test seed */
     //#define WOLFSSL_GENSEED_FORTEST
-    //#define STM32_HAL_V2
 #endif
 
 
@@ -226,6 +300,7 @@ extern ${variable.value} ${variable.name};
 /* ------------------------------------------------------------------------- */
 #if defined(WOLF_CONF_RTOS) && WOLF_CONF_RTOS == 2
     #define FREERTOS
+    #define WOLFSSL_NO_REALLOC
 #else
     #define SINGLE_THREADED
 #endif
@@ -325,6 +400,10 @@ extern ${variable.value} ${variable.name};
 #endif
 #if defined(WOLF_CONF_DTLS) && WOLF_CONF_DTLS == 1
     #define WOLFSSL_DTLS
+#endif
+#if defined(WOLF_CONF_DTLS13) && WOLF_CONF_DTLS13 == 1
+    #define WOLFSSL_DTLS13
+    #define WOLFSSL_SEND_HRR_COOKIE
 #endif
 #if defined(WOLF_CONF_PSK) && WOLF_CONF_PSK == 0
     #define NO_PSK
@@ -575,25 +654,25 @@ extern ${variable.value} ${variable.name};
 /* NOTE: this is after the hashing section to override the potential SHA3 undef
  * above. */
 #if defined(WOLF_CONF_KYBER) && WOLF_CONF_KYBER == 1
-#undef  WOLFSSL_EXPERIMENTAL_SETTINGS
-#define WOLFSSL_EXPERIMENTAL_SETTINGS
+    #undef  WOLFSSL_EXPERIMENTAL_SETTINGS
+    #define WOLFSSL_EXPERIMENTAL_SETTINGS
 
-#undef  WOLFSSL_HAVE_KYBER
-#define WOLFSSL_HAVE_KYBER
+    #undef  WOLFSSL_HAVE_MLKEM
+    #define WOLFSSL_HAVE_MLKEM
 
-#undef  WOLFSSL_WC_KYBER
-#define WOLFSSL_WC_KYBER
+    #undef  WOLFSSL_WC_MLKEM
+    #define WOLFSSL_WC_MLKEM
 
-#undef  WOLFSSL_NO_SHAKE128
-#undef  WOLFSSL_SHAKE128
-#define WOLFSSL_SHAKE128
+    #undef  WOLFSSL_NO_SHAKE128
+    #undef  WOLFSSL_SHAKE128
+    #define WOLFSSL_SHAKE128
 
-#undef  WOLFSSL_NO_SHAKE256
-#undef  WOLFSSL_SHAKE256
-#define WOLFSSL_SHAKE256
+    #undef  WOLFSSL_NO_SHAKE256
+    #undef  WOLFSSL_SHAKE256
+    #define WOLFSSL_SHAKE256
 
-#undef  WOLFSSL_SHA3
-#define WOLFSSL_SHA3
+    #undef  WOLFSSL_SHA3
+    #define WOLFSSL_SHA3
 #endif /* WOLF_CONF_KYBER */
 
 /* ------------------------------------------------------------------------- */
@@ -608,6 +687,7 @@ extern ${variable.value} ${variable.name};
     #define WOLFSSL_ARMASM_INLINE
     #define WOLFSSL_ARMASM_NO_HW_CRYPTO
     #define WOLFSSL_ARMASM_NO_NEON
+    #define WOLFSSL_ARMASM_THUMB2
     #define WOLFSSL_ARM_ARCH 7
     /* Disable H/W offloading if accelerating S/W crypto */
     #undef  NO_STM32_HASH
@@ -694,8 +774,14 @@ extern ${variable.value} ${variable.name};
 #define NO_RC4
 #define NO_MD4
 #define NO_DES3
+
+#ifndef WOLFSSL_SHAKE128
 #define WOLFSSL_NO_SHAKE128
+#endif
+
+#ifndef WOLFSSL_SHAKE256
 #define WOLFSSL_NO_SHAKE256
+#endif
 
 /* In-lining of misc.c functions */
 /* If defined, must include wolfcrypt/src/misc.c in build */
@@ -704,12 +790,6 @@ extern ${variable.value} ${variable.name};
 
 /* Base16 / Base64 encoding */
 //#define NO_CODING
-
-/* bypass certificate date checking, due to lack of properly configured RTC source */
-#ifndef HAL_RTC_MODULE_ENABLED
-    #define NO_ASN_TIME
-#endif
-
 
 #ifdef __cplusplus
 }

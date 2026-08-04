@@ -601,8 +601,7 @@ sp_head::sp_head(MEM_ROOT *mem_root_arg, sp_package *parent,
   my_init_dynamic_array(key_memory_sp_head_main_root, &m_instr,
                         sizeof(sp_instr *), 16, 8, MYF(0));
   my_hash_init(key_memory_sp_head_main_root, &m_sptabs,
-               Lex_ident_routine::charset_info(),
-               0, 0, 0, sp_table_key, 0, 0);
+               table_alias_charset, 0, 0, 0, sp_table_key, 0, 0);
   my_hash_init(key_memory_sp_head_main_root, &m_sroutines,
                Lex_ident_routine::charset_info(),
                0, 0, 0, sp_sroutine_key, 0, 0);
@@ -993,10 +992,12 @@ sp_head::create_result_field(uint field_max_length,
                (def.pack_flag &
                 (FIELDFLAG_BLOB|FIELDFLAG_GEOM))));
 
-  if (field_name)
+  if (field_name && field_name->length)
     name= *field_name;
-  else
+  else if (m_name.length)
     name= m_name;
+  else
+    name= m_qname;
   field= def.make_field(table->s, /* TABLE_SHARE ptr */
                         table->in_use->mem_root,
                         &name);
@@ -1356,7 +1357,7 @@ sp_head::execute(THD *thd, bool merge_da_on_success)
           thd->wsrep_cs().reset_error();
           /* Reset also thd->killed if it has been set during BF abort. */
           if (killed_mask_hard(thd->killed) == KILL_QUERY)
-            thd->killed= NOT_KILLED;
+            thd->reset_killed();
           /* if failed transaction was not replayed, must return with error from here */
           if (!must_replay) err_status = 1;
         }
@@ -1437,6 +1438,9 @@ sp_head::execute(THD *thd, bool merge_da_on_success)
   DBUG_ASSERT(thd->Item_change_list::is_empty());
   old_change_list.move_elements_to(thd);
   thd->lex= old_lex;
+  DBUG_PRINT("info", ("sp_head::execute: query_id restore: old_query_id=%lld, query_id=%lld, query=%.*s",
+                         old_query_id,
+                         thd->query_id, thd->query_length(), thd->query()));
   thd->set_query_id(old_query_id);
   thd->set_query_inner(old_query);
   DBUG_ASSERT(!thd->derived_tables);
@@ -2383,6 +2387,16 @@ sp_head::bind_input_param(THD *thd,
   sp_variable *spvar= m_pcont->find_variable(arg_no);
   if (!spvar)
     DBUG_RETURN(FALSE);
+
+  if (!spvar->field_def.type_handler()->is_scalar_type() &&
+      dynamic_cast<Item_param*>(arg_item))
+  {
+    // Item_param cannot store values of non-scalar data types yet
+    my_error(ER_ILLEGAL_PARAMETER_DATA_TYPE_FOR_OPERATION, MYF(0),
+             spvar->field_def.type_handler()->name().ptr(),
+             "EXECUTE ... USING ?");
+    DBUG_RETURN(true);
+  }
 
   if (spvar->mode != sp_variable::MODE_IN)
   {
@@ -3531,7 +3545,8 @@ sp_head::merge_table_list(THD *thd, TABLE_LIST *table, LEX *lex_for_tmp_check)
   }
 
   for (; table ; table= table->next_global)
-    if (!table->derived && !table->schema_table && !table->table_function)
+    if (!table->derived && !table->schema_table && !table->table_function &&
+        table->lock_type != TL_IGNORE)
     {
       /*
         Structure of key for the multi-set is "db\0table\0alias\0".
@@ -3868,8 +3883,10 @@ bool sp_head::add_for_loop_open_cursor(THD *thd, sp_pcontext *spcont,
                                         spcont, coffset, false);
   if (instr_cfetch == NULL || add_instr(instr_cfetch))
     return true;
-  instr_cfetch->add_to_varlist(index);
-  return false;
+  const sp_rcontext_addr raddr(&sp_rcontext_handler_local, index->offset);
+  sp_fetch_target *target=
+    new (thd->mem_root) sp_fetch_target(index->name, raddr);
+  return !target || instr_cfetch->add_to_fetch_target_list(target);
 }
 
 

@@ -808,7 +808,6 @@ static int connect_init_func(void *p)
     sql_print_information("connect_init: hton=%p", p);
 
   DTVAL::SetTimeShift();      // Initialize time zone shift once for all
-  BINCOL::SetEndian();        // Initialize host endian setting
 #if defined(JAVA_SUPPORT)
 	JAVAConn::SetJVM();
 #endif   // JAVA_SUPPORT
@@ -5953,7 +5952,7 @@ static int connect_assisted_discovery(handlerton *, THD* thd,
 #if defined(REST_SUPPORT)
       case TAB_REST:
         if (!topt->http)
-          sprintf(g->Message, "Missing %s HTTP address", topt->type);
+          snprintf(g->Message, sizeof(g->Message), "Missing %s HTTP address", topt->type);
         else
           ok= true;
 
@@ -6377,7 +6376,10 @@ static int connect_assisted_discovery(handlerton *, THD* thd,
 
  err:
   if (rc)
-    my_message(ER_UNKNOWN_ERROR, g->Message, MYF(0));
+    if (g->Message[0])
+      my_message(ER_UNKNOWN_ERROR, g->Message, MYF(0));
+    else
+      my_error(ER_GET_ERRNO, MYF(0), rc, "CONNECT");
 
 	PopUser(xp);
 	return rc;
@@ -6995,9 +6997,6 @@ PRAGMA_REENABLE_CHECK_STACK_FRAME
   - user has file privilege
 */
 
-/* Stack size 16664 in clang */
-PRAGMA_DISABLE_CHECK_STACK_FRAME
-
 bool ha_connect::FileExists(const char *fn, bool bf)
 {
   if (!fn || !*fn)
@@ -7033,10 +7032,9 @@ bool ha_connect::FileExists(const char *fn, bool bf)
 
     if (n < 0) {
       if (errno != ENOENT) {
-        char buf[_MAX_PATH + 20];
-
-        snprintf(buf, sizeof(buf),  "Error %d for file %s", errno, filename);
-        push_warning(table->in_use, Sql_condition::WARN_LEVEL_WARN, ER_UNKNOWN_ERROR, buf);
+        push_warning_printf(table->in_use, Sql_condition::WARN_LEVEL_WARN,
+                            ER_UNKNOWN_ERROR,
+                            "Error %d for file %s", errno, filename);
         return true;
       } else
         return false;
@@ -7048,7 +7046,6 @@ bool ha_connect::FileExists(const char *fn, bool bf)
 
   return true;
 } // end of FileExists
-PRAGMA_REENABLE_CHECK_STACK_FRAME
 
 // Called by SameString and NoFieldOptionChange
 bool ha_connect::CheckString(PCSZ str1, PCSZ str2)

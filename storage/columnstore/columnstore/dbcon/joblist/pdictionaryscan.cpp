@@ -326,20 +326,15 @@ void pDictionaryScan::sendPrimitiveMessages()
   HWM_t hwm;
   uint32_t fbo;
   DBRM dbrm;
-  uint16_t dbroot;
-  uint32_t partNum;
-  uint16_t segNum;
-  BRM::OID_t oid;
-  boost::shared_ptr<map<int, int> > dbRootConnectionMap;
-  boost::shared_ptr<map<int, int> > dbRootPMMap;
+  uint16_t dbroot = 0;
+  uint32_t partNum = 0;
+  uint16_t segNum = 0;
+  BRM::OID_t oid = 0;
   oam::OamCache* oamCache = oam::OamCache::makeOamCache();
   int localPMId = oamCache->getLocalPMId();
 
   try
   {
-    dbRootConnectionMap = oamCache->getDBRootToConnectionMap();
-    dbRootPMMap = oamCache->getDBRootToPMMap();
-
     it = fDictlbids.begin();
 
     for (; it != fDictlbids.end() && !cancelled(); it++)
@@ -350,10 +345,11 @@ void pDictionaryScan::sendPrimitiveMessages()
       // Bug5741 If we are local only and this doesn't belongs to us, skip it
       if (fLocalQuery == execplan::CalpontSelectExecutionPlan::LOCAL_QUERY)
       {
+	      // XXX SZ: this may trigger.
         if (localPMId == 0)
           throw IDBExcept(ERR_LOCAL_QUERY_UM);
 
-        if (dbRootPMMap->find(dbroot)->second != localPMId)
+        if (!oamCache->isAccessibleBy(dbroot, localPMId))
           continue;
       }
 
@@ -374,23 +370,22 @@ void pDictionaryScan::sendPrimitiveMessages()
         if (remainingLbids < msgLbidCount)
           msgLbidCount = remainingLbids;
 
-        if (dbRootConnectionMap->find(dbroot) == dbRootConnectionMap->end())
+        if (oamCache->isOffline(dbroot))
         {
           // MCOL-259 force a reload of the xml. This usualy fixes it.
           Logger log;
           log.logMessage(logging::LOG_TYPE_DEBUG,
                          "dictionary forcing reload of columnstore.xml for dbRootConnectionMap");
           oamCache->forceReload();
-          dbRootConnectionMap = oamCache->getDBRootToConnectionMap();
 
-          if (dbRootConnectionMap->find(dbroot) == dbRootConnectionMap->end())
+          if (oamCache->isOffline(dbroot))
           {
             log.logMessage(logging::LOG_TYPE_DEBUG, "dictionary still not in dbRootConnectionMap");
             throw IDBExcept(ERR_DATA_OFFLINE);
           }
         }
 
-        sendAPrimitiveMessage(msgLbidStart, msgLbidCount, (*dbRootConnectionMap)[dbroot]);
+        sendAPrimitiveMessage(msgLbidStart, msgLbidCount, oamCache->getClosestConnection(dbroot));
 
         mutex.lock();
         msgsSent += msgLbidCount;
@@ -544,14 +539,9 @@ void pDictionaryScan::receivePrimitiveMessages()
   fOutputRowGroup.setData(&rgData);
   fOutputRowGroup.resetRowGroup(0);
 
-  StepTeleStats sts;
-  sts.query_uuid = fQueryUuid;
-  sts.step_uuid = fStepUuid;
-
   if (fOid >= 3000)
   {
-    sts.msg_type = StepTeleStats::ST_START;
-    sts.total_units_of_work = fMsgsExpect;
+    StepTeleStats sts(fQueryUuid, fStepUuid, StepTeleStats::ST_START, fMsgsExpect);
     postStepStartTele(sts);
   }
 
@@ -660,9 +650,7 @@ void pDictionaryScan::receivePrimitiveMessages()
           if (progress > fProgress)
           {
             fProgress = progress;
-            sts.msg_type = StepTeleStats::ST_PROGRESS;
-            sts.total_units_of_work = fMsgsExpect;
-            sts.units_of_work_completed = msgsRecvd;
+            StepTeleStats sts(fQueryUuid, fStepUuid, StepTeleStats::ST_PROGRESS, fMsgsExpect, msgsRecvd);
             postStepProgressTele(sts);
           }
         }
@@ -790,13 +778,10 @@ void pDictionaryScan::receivePrimitiveMessages()
       formatMiniStats();
     }
 
-    sts.msg_type = StepTeleStats::ST_SUMMARY;
-    sts.phy_io = fPhysicalIO;
-    sts.cache_io = fCacheIO;
-    sts.msg_rcv_cnt = sts.total_units_of_work = sts.units_of_work_completed = msgsRecvd;
-    sts.msg_bytes_in = fMsgBytesIn;
-    sts.msg_bytes_out = fMsgBytesOut;
-    sts.rows = fRidResults;
+    StepTeleStats sts(fQueryUuid, fStepUuid, StepTeleStats::ST_SUMMARY,
+                        msgsRecvd, msgsRecvd, fRidResults,
+                        fPhysicalIO, fCacheIO, msgsRecvd,
+                        fMsgBytesIn, fMsgBytesOut);
     postStepSummaryTele(sts);
   }
 

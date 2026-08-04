@@ -2343,7 +2343,7 @@ static int test_bug4030(MYSQL *mysql)
   rc= mysql_stmt_fetch(stmt);
   FAIL_UNLESS(rc == 0, "rc != 0");
   FAIL_UNLESS(memcmp(&time_canonical, &time_out, sizeof(time_out)) == 0, "time_canonical != time_out");
-  FAIL_UNLESS(memcmp(&date_canonical, &date_out, sizeof(date_out)) == 0, "date_canoncical != date_out");
+  FAIL_UNLESS(memcmp(&date_canonical, &date_out, sizeof(date_out)) == 0, "date_canonical != date_out");
   FAIL_UNLESS(memcmp(&datetime_canonical, &datetime_out, sizeof(datetime_out)) == 0, "datetime_canonical != datetime_out");
   mysql_stmt_close(stmt);
   return OK;
@@ -2677,11 +2677,19 @@ static int test_bug5194(MYSQL *mysql)
   check_mysql_rc(rc, mysql);
 
   my_bind= (MYSQL_BIND*) malloc(MAX_PARAM_COUNT * sizeof(MYSQL_BIND));
+  FAIL_UNLESS(my_bind, "Not enough memory");
   query= (char*) malloc(strlen(query_template) +
                         MAX_PARAM_COUNT * CHARS_PER_PARAM + 1);
+  if(!query)
+    free(my_bind);
+  FAIL_UNLESS(query, "Not enough memory");
   param_str= (char*) malloc(COLUMN_COUNT * CHARS_PER_PARAM);
-
-  FAIL_IF(my_bind == 0 || query == 0 || param_str == 0, "Not enough memory");
+  if(!param_str)
+  {
+    free(my_bind);
+    free(query);
+  }
+  FAIL_UNLESS(param_str, "Not enough memory");
 
   stmt= mysql_stmt_init(mysql);
 
@@ -4030,7 +4038,7 @@ static int test_conc154(MYSQL *mysql)
 
   mysql_stmt_close(stmt);
 
-  /* 3rd: non empty result without free_result */
+  /* 3rd: non-empty result without free_result */
   rc= mysql_query(mysql, "INSERT INTO t1 VALUES ('test_conc154')");
   check_mysql_rc(rc, mysql);
 
@@ -4052,7 +4060,7 @@ static int test_conc154(MYSQL *mysql)
 
   mysql_stmt_close(stmt);
 
-  /* 4th non empty result set with free_result */
+  /* 4th non-empty result set with free_result */
   stmt= mysql_stmt_init(mysql);
   rc= mysql_stmt_prepare(stmt, SL(stmtstr));
   check_stmt_rc(rc, stmt);
@@ -4843,7 +4851,7 @@ static int test_codbc138(MYSQL *mysql)
   {0,0,0, 0,0,0, 0,0, MYSQL_TIMESTAMP_ERROR}
   },
 
-  {"SELECT '10:15:00'", 
+  {"SELECT '10:15:00'",
   {0,0,0, 10,15,0, 0,0, MYSQL_TIMESTAMP_TIME}
   },
   {"SELECT '10:15:01'",
@@ -4867,7 +4875,7 @@ static int test_codbc138(MYSQL *mysql)
   {"SELECT '-838:59:59'",
   {0,0,0, 838,59,59, 0, 1, MYSQL_TIMESTAMP_TIME},
   },
- 
+
   {"SELECT '00:60:00'",
   {0,0,0, 0,0,0, 0,0, MYSQL_TIMESTAMP_ERROR},
   },
@@ -4883,7 +4891,7 @@ static int test_codbc138(MYSQL *mysql)
   {"SELECT '1999-12-31 23:59:59.9999999'",
   {1999,12,31, 23,59,59, 999999, 0, MYSQL_TIMESTAMP_DATETIME},
   },
-  {"SELECT '00-08-11 8:46:40'", 
+  {"SELECT '00-08-11 8:46:40'",
   {2000,8,11, 8,46,40, 0,0, MYSQL_TIMESTAMP_DATETIME},
   },
   {"SELECT '1999-12-31 25:59:59.999999'",
@@ -4964,7 +4972,7 @@ static int test_conc344(MYSQL *mysql)
 
   rc= mysql_query(mysql, "DROP TABLE IF EXISTS t1");
   check_mysql_rc(rc, mysql);
- 
+
   rc= mysql_query(mysql, "CREATE TABLE t1 (a int, b int)");
   check_mysql_rc(rc, mysql);
   rc= mysql_query(mysql, "INSERT INTO t1 VALUES (1,1), (2,2),(3,3),(4,4),(5,5)");
@@ -5001,7 +5009,7 @@ static int test_conc_fraction(MYSQL *mysql)
 
   for (i=0; i < 10; i++, frac=frac*10+i)
   {
-    unsigned long expected= 0;
+    unsigned int expected= frac;
     sprintf(query, "SELECT '2018-11-05 22:25:59.%ld'", frac);
 
     diag("%d: %s", i, query);
@@ -5027,11 +5035,15 @@ static int test_conc_fraction(MYSQL *mysql)
 
     diag("second_part: %ld", tm.second_part);
 
-    expected= i > 6 ? 123456 : frac * (unsigned int)powl(10, (6 - i));
+    while (expected && expected < 100000)
+      expected *= 10;
+    while (expected >= 1000000)
+      expected /= 10;
 
     if (tm.second_part != expected)
     {
-      diag("Error: tm.second_part=%ld expected=%ld", tm.second_part, expected);
+      diag("Error: tm.second_part=%ld expected=%d", tm.second_part, expected);
+      mysql_stmt_close(stmt);
       return FAIL;
     }
   }
@@ -5160,18 +5172,28 @@ static int test_maxparam(MYSQL *mysql)
   MYSQL_BIND* bind;
 
   bind = calloc(65535, sizeof *bind);
+  FAIL_UNLESS(bind, "Not enough memory");
 
   rc= mysql_query(mysql, "DROP TABLE IF EXISTS t1");
+  if (rc)
+    free(bind);
   check_mysql_rc(rc, mysql);
 
   rc= mysql_query(mysql, "CREATE TABLE t1 (a int)");
+  if (rc)
+    free(bind);
   check_mysql_rc(rc, mysql);
 
   buffer= calloc(1, mem);
+  if(!buffer)
+    free(bind);
+  FAIL_UNLESS(bind, "Not enough memory");
   strcpy(buffer, query);
   for (i=0; i < 65534.; i++)
     strcat(buffer, ",(?)");
   rc= mysql_stmt_prepare(stmt, SL(buffer));
+  if (rc)
+    free(bind);
   check_stmt_rc(rc, stmt);
 
   for (i=0; i < 65534; i++)
@@ -5181,9 +5203,13 @@ static int test_maxparam(MYSQL *mysql)
   }
 
   rc= mysql_stmt_bind_param(stmt, bind);
+  if (rc)
+    free(bind);
   check_stmt_rc(rc, stmt);
 
   rc= mysql_stmt_execute(stmt);
+  if (rc)
+    free(bind);
   check_stmt_rc(rc, stmt);
 
   FAIL_IF(mysql_stmt_affected_rows(stmt) != 65535, "Expected affected_rows=65535");
@@ -5230,7 +5256,7 @@ static int test_mdev_21920(MYSQL *mysql)
 
   mysql_stmt_close(stmt);
 
-  return OK; 
+  return OK;
 }
 
 static int test_returning(MYSQL *mysql)
@@ -5365,7 +5391,7 @@ static int test_conc525(MYSQL *mysql)
   fclose(fp);
 
   /* Test: prepare and execute
-     should fail due to non existing file */
+     should fail due to non-existing file */
   stmt= mysql_stmt_init(mysql);
 
   rc= mysql_stmt_prepare(stmt, SL("LOAD DATA LOCAL INFILE './test.notexist' INTO table t1"));
@@ -5618,6 +5644,7 @@ static int test_conc623(MYSQL *mysql)
   rc= mysql_stmt_attr_set(stmt, STMT_ATTR_CB_PARAM, conc623_param_callback);
   check_stmt_rc(rc, stmt);
 
+  memset(&bind, 0, sizeof(MYSQL_BIND));
   bind.buffer_type= MYSQL_TYPE_LONG;
   rc= mysql_stmt_bind_param(stmt, &bind);
   check_stmt_rc(rc, stmt);
@@ -5690,7 +5717,7 @@ static int test_conc633(MYSQL *mysql)
   {
     diag("Error: expected stmt_id=-1");
     goto end;
-  }  
+  }
 
   if (!(my= test_connect(NULL)))
   {
@@ -5725,7 +5752,7 @@ static int test_conc633(MYSQL *mysql)
   {
     diag("Error: no stmt_id assigned");
     goto end;
-  }  
+  }
 
   rc= mysql_query(my, "UNLOCK TABLES");
   check_mysql_rc(rc, mysql);
@@ -5834,7 +5861,7 @@ static int test_conc702(MYSQL *ma)
   rc= mysql_stmt_execute(stmt);
   check_stmt_rc(rc, stmt);
 
- 
+
   mysql_stmt_store_result(stmt);
   check_stmt_rc(rc, stmt);
 
@@ -5978,11 +6005,76 @@ static int test_conc176(MYSQL *mysql)
   return OK;
 }
 
+static int test_conc762(MYSQL *mysql)
+{
+  int rc;
+  MYSQL_STMT *stmt= mysql_stmt_init(mysql);
+  MYSQL_BIND bind[2];
+  my_bool is_null[2]= {1,1};
+  unsigned long length[2]= {1,1};
+
+  rc= mysql_stmt_prepare(stmt, SL("SELECT NULL, 'foo' union select 'bar', NULL union select NULL, 'foobar'"));
+  check_stmt_rc(rc, stmt);
+
+  memset(&bind, 0, sizeof(MYSQL_BIND) * 2);
+
+  bind[0].buffer_type = MYSQL_TYPE_STRING;
+  bind[1].buffer_type = MYSQL_TYPE_STRING;
+  bind[0].is_null= &is_null[0];
+  bind[1].is_null= &is_null[1];
+  bind[0].buffer_length= bind[1].buffer_length= 0;
+  bind[0].length= &length[0];
+  bind[1].length= &length[1];
+
+  rc= mysql_stmt_execute(stmt);
+  check_stmt_rc(rc, stmt);
+
+  rc= mysql_stmt_bind_result(stmt, bind);
+
+
+  mysql_stmt_fetch(stmt);
+  FAIL_IF(is_null[0]==0, "Expected NULL value");
+  FAIL_IF(is_null[1]==1, "Expected non-NULL value");
+  FAIL_IF(length[0]!=0, "Expected length=0");
+  FAIL_IF(length[1]!=3, "Expected length=3");
+
+  mysql_stmt_fetch(stmt);
+  FAIL_IF(is_null[1]==0, "Expected NULL value");
+  FAIL_IF(is_null[0]==1, "Expected non-NULL value");
+  FAIL_IF(length[1]!=0, "Expected length=0");
+  FAIL_IF(length[0]!=3, "Expected length=3");
+
+  mysql_stmt_fetch(stmt);
+  FAIL_IF(is_null[0]==0, "Expected NULL value");
+  FAIL_IF(is_null[1]==1, "Expected non-NULL value");
+  FAIL_IF(length[0]!=0, "Expected length=0");
+  FAIL_IF(length[1]!=6, "Expected length=3");
+
+  /* Also check with MYSQL_TYPE_NULL */
+  length[0]= 3;
+
+  rc= mysql_stmt_prepare(stmt, SL("SELECT NULL"));
+  check_stmt_rc(rc, stmt);
+
+  rc= mysql_stmt_execute(stmt);
+  check_stmt_rc(rc, stmt);
+
+  rc= mysql_stmt_bind_result(stmt, bind);
+  check_stmt_rc(rc, stmt);
+
+  mysql_stmt_fetch(stmt);
+  FAIL_IF(length[0]!=0, "Expected length=0");
+
+  mysql_stmt_close(stmt);
+  return OK;
+}
+
 
 struct my_tests_st my_tests[] = {
   {"test_conc683", test_conc683, TEST_CONNECTION_DEFAULT, 0, NULL, NULL},
   {"test_conc667", test_conc667, TEST_CONNECTION_DEFAULT, 0, NULL, NULL},
   {"test_conc702", test_conc702, TEST_CONNECTION_DEFAULT, 0, NULL, NULL},
+  {"test_conc762", test_conc762, TEST_CONNECTION_DEFAULT, 0, NULL, NULL},
   {"test_conc176", test_conc176, TEST_CONNECTION_DEFAULT, 0, NULL, NULL},
   {"test_conc739", test_conc739, TEST_CONNECTION_DEFAULT, 0, NULL, NULL},
   {"test_conc633", test_conc633, TEST_CONNECTION_DEFAULT, 0, NULL, NULL},

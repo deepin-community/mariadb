@@ -1,5 +1,6 @@
-/* Copyright (c) 2008, 2023 Codership Oy <http://www.codership.com>
-   Copyright (c) 2020, 2022, MariaDB
+/* Copyright (c) 2008, 2025, Codership Oy <http://www.codership.com>
+   Copyright (c) 2020, 2026, MariaDB
+   Copyright (c) 2026, MariaDB plc
 
    This program is free software; you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -116,11 +117,13 @@ uint  wsrep_gtid_domain_id=0;                   // Domain id on above structure
 
 /* Other configuration variables and their default values. */
 my_bool wsrep_incremental_data_collection= 0;   // Incremental data collection
-my_bool wsrep_restart_slave_activated= 0;       // Node has dropped, and slave
-                                                // restart will be needed
 bool wsrep_new_cluster= false;                  // Bootstrap the cluster?
 int wsrep_slave_count_change= 0;                // No. of appliers to stop/start
 int wsrep_to_isolation= 0;                      // No. of active TO isolation threads
+//
+// NOTE : MySQL Cluster has max_protocol version 7
+// thus protocol versions 5-7 are reserved for compatibility.
+// 
 long wsrep_max_protocol_version= 4;             // Maximum protocol version to use
 long int  wsrep_protocol_version= wsrep_max_protocol_version;
 ulong wsrep_trx_fragment_unit= WSREP_FRAG_BYTES;
@@ -266,11 +269,17 @@ static char provider_name[256]= { 0, };
 static char provider_version[256]= { 0, };
 static char provider_vendor[256]= { 0, };
 
+enum WsrepState {
+  NOT_READY,
+  READY,
+  IN_SHUTDOWN,
+};
+static std::atomic<WsrepState> wsrep_state(NOT_READY);
+
 /*
  * Wsrep status variables. LOCK_status must be locked When modifying
  * these variables,
  */
-std::atomic<bool> wsrep_ready(false);
 my_bool     wsrep_connected         = FALSE;
 const char* wsrep_cluster_state_uuid= cluster_uuid_str;
 long long   wsrep_cluster_conf_id   = WSREP_SEQNO_UNDEFINED;
@@ -577,7 +586,7 @@ void wsrep_verify_SE_checkpoint(const wsrep_uuid_t& uuid,
  */
 my_bool wsrep_ready_get (void)
 {
-  return wsrep_ready;
+  return wsrep_state == READY;
 }
 
 int wsrep_show_ready(THD *thd, SHOW_VAR *var, void *buff,
@@ -833,7 +842,8 @@ void wsrep_init_globals()
     wsrep_server_gtid_t new_gtid;
     new_gtid.domain_id= wsrep_gtid_domain_id;
     new_gtid.server_id= global_system_variables.server_id;
-    new_gtid.seqno= 0;
+    /* Use seqno which was recovered in wsrep_init_gtid() */
+    new_gtid.seqno= wsrep_gtid_server.seqno();
     /* Try to search for domain_id and server_id combination in binlog if found continue from last seqno */
     wsrep_get_binlog_gtid_seqno(new_gtid);
     wsrep_gtid_server.gtid(new_gtid);
@@ -849,6 +859,7 @@ void wsrep_init_globals()
     /* apparently this thread has already called my_thread_init(),
      * so we skip it, hence 'false' for initialization. */
     wsp::thd thd(false, true);
+    thd.ptr->variables.tx_read_only= thd.ptr->tx_read_only= false;
     wsrep_sst_cleanup_user(thd.ptr);
   }
   if (WSREP_ON)
@@ -1161,12 +1172,23 @@ void wsrep_stop_replication(THD *thd)
   wsrep_stop_replication_common(thd);
 }
 
-void wsrep_shutdown_replication()
+void wsrep_shutdown()
 {
-  WSREP_INFO("Shutdown replication");
-  wsrep_stop_replication_common(nullptr);
-  /* Undocking the thread specific data. */
-  set_current_thd(nullptr);
+  /* Signal ready state waiters that we're shutting down. */
+  mysql_mutex_lock(&LOCK_wsrep_ready);
+  DBUG_ASSERT(wsrep_state != IN_SHUTDOWN);
+  wsrep_state = IN_SHUTDOWN;
+  mysql_cond_signal(&COND_wsrep_ready);
+  mysql_mutex_unlock(&LOCK_wsrep_ready);
+
+  /* Stop wsrep threads in case they are running. */
+  if (wsrep_running_threads > 0)
+  {
+    WSREP_INFO("Shutdown replication");
+    wsrep_stop_replication_common(nullptr);
+    /* Undocking the thread specific data. */
+    set_current_thd(nullptr);
+  }
 }
 
 bool wsrep_start_replication(const char *wsrep_cluster_address)
@@ -1447,10 +1469,16 @@ bool wsrep_check_mode_after_open_table (THD *thd,
   if (!is_dml_stmt)
     return true;
 
-  const legacy_db_type db_type= hton->db_type;
+  TABLE *tbl= tables->table;
+  /* If this is partitioned table we need to find out
+     implementing storage engine handlerton.
+  */
+  const handlerton *ht= tbl->file->partition_ht();
+  if (!ht) ht= hton;
+
+  const legacy_db_type db_type= ht->db_type;
   bool replicate= ((db_type == DB_TYPE_MYISAM && wsrep_check_mode(WSREP_MODE_REPLICATE_MYISAM)) ||
                    (db_type == DB_TYPE_ARIA && wsrep_check_mode(WSREP_MODE_REPLICATE_ARIA)));
-  TABLE *tbl= tables->table;
 
   DBUG_ASSERT(tbl);
   if (replicate)
@@ -1474,23 +1502,30 @@ bool wsrep_check_mode_after_open_table (THD *thd,
         wsrep_push_warning(thd, WSREP_REQUIRE_PRIMARY_KEY, hton, tables);
       }
 
+      if (wsrep_check_mode(WSREP_MODE_STRICT_REPLICATION))
+      {
+        /* Table is not an InnoDB table and strict replication is requested*/
+        wsrep_push_warning(thd, WSREP_REQUIRE_INNODB, hton, tables);
+      }
+
       // Check are we inside a transaction
-      uint rw_ha_count= ha_check_and_coalesce_trx_read_only(thd, thd->transaction->all.ha_list, true);
-      bool changes= wsrep_has_changes(thd);
+      const bool changes= wsrep_has_changes(thd);
+      const bool active= wsrep_is_active(thd);
+
+      // We should not start TOI if transaction has made already
+      // changes and is active
+      if (changes && active)
+      {
+        my_message(ER_ERROR_DURING_COMMIT, "Transactional commit not supported "
+                   "by involved engine(s)", MYF(0));
+        wsrep_push_warning(thd, WSREP_EXPERIMENTAL, hton, tables);
+        return false;
+      }
 
       // Roll back current stmt if exists
       wsrep_before_rollback(thd, true);
       wsrep_after_rollback(thd, true);
       wsrep_after_statement(thd);
-
-      // If there is updates, they would be lost above rollback
-      if (rw_ha_count > 0 && changes)
-      {
-	my_message(ER_ERROR_DURING_COMMIT, "Transactional commit not supported "
-                     "by involved engine(s)", MYF(0));
-        wsrep_push_warning(thd, WSREP_EXPERIMENTAL, hton, tables);
-	return false;
-      }
 
       WSREP_TO_ISOLATION_BEGIN(NULL, NULL, (tables));
     }
@@ -1614,7 +1649,12 @@ bool wsrep_sync_wait (THD* thd, uint mask)
       This allows autocommit SELECTs and a first SELECT after SET AUTOCOMMIT=0
       TODO: modify to check if thd has locked any rows.
     */
-    return thd->wsrep_cs().sync_wait(-1);
+    if (thd->wsrep_cs().sync_wait(-1))
+    {
+      wsrep_override_error(thd, thd->wsrep_cs().current_error(),
+                           thd->wsrep_cs().current_error_status());
+      return true;
+    }
   }
 
   return false;
@@ -1960,6 +2000,10 @@ static bool wsrep_prepare_key_for_isolation(const char* db,
   case 2:
   case 3:
   case 4:
+  // For MySQL Galera Cluster migration
+  case 5:
+  case 6:
+  case 7:
   {
     *key_len= 0;
     if (db)
@@ -1977,7 +2021,6 @@ static bool wsrep_prepare_key_for_isolation(const char* db,
     break;
   }
   default:
-    assert(0);
     WSREP_ERROR("Unsupported protocol version: %ld", wsrep_protocol_version);
     unireg_abort(1);
     return false;
@@ -2140,6 +2183,10 @@ bool wsrep_prepare_key(const uchar* cache_key, size_t cache_key_len,
     case 2:
     case 3:
     case 4:
+    // For MySQL Galera Cluster migration
+    case 5:
+    case 6:
+    case 7:
     {
         key[0].ptr= cache_key;
         key[0].len= strlen( (char*)cache_key );
@@ -2151,6 +2198,7 @@ bool wsrep_prepare_key(const uchar* cache_key, size_t cache_key_len,
         break;
     }
     default:
+        WSREP_ERROR("Unsupported protocol version : %ld", wsrep_protocol_version);
         return false;
     }
 
@@ -2498,49 +2546,47 @@ static int wsrep_drop_table_query(THD* thd, uchar** buf, size_t* buf_len)
 /* Forward declarations. */
 int wsrep_create_trigger_query(THD *thd, uchar** buf, size_t* buf_len);
 
-bool wsrep_should_replicate_ddl_iterate(THD* thd, const TABLE_LIST* table_list)
-{
-  if (WSREP(thd))
-  {
-    for (const TABLE_LIST* it= table_list; it; it= it->next_global)
-    {
-      if (it->table &&
-          !wsrep_should_replicate_ddl(thd, it->table->s->db_type()))
-        return false;
-    }
-  }
-  return true;
-}
+/*! Should DDL be replicated by Galera
+ *
+ * @param thd            thread handle
+ * @param hton           real storage engine handlerton
+ *
+ * @retval true if we should replicate DDL, false if not */
 
 bool wsrep_should_replicate_ddl(THD* thd, const handlerton *hton)
 {
   if (!wsrep_check_mode(WSREP_MODE_STRICT_REPLICATION))
     return true;
 
-  if (!hton)
-    return true;
+  DBUG_ASSERT(hton != nullptr);
 
   switch (hton->db_type)
   {
+    case DB_TYPE_UNKNOWN:
+      /* Special pseudo-handlertons (such as 10.6+ JSON tables). */
+      return true;
+      break;
     case DB_TYPE_INNODB:
       return true;
       break;
     case DB_TYPE_MYISAM:
       if (wsrep_check_mode(WSREP_MODE_REPLICATE_MYISAM))
         return true;
-      else
-        WSREP_DEBUG("wsrep OSU failed for %s", wsrep_thd_query(thd));
       break;
     case DB_TYPE_ARIA:
       if (wsrep_check_mode(WSREP_MODE_REPLICATE_ARIA))
-	return true;
-      else
-        WSREP_DEBUG("wsrep OSU failed for %s", wsrep_thd_query(thd));
+        return true;
+      break;
+    case DB_TYPE_PARTITION_DB:
+      /* In most cases this means we could not find out
+         table->file->partition_ht() */
+      return true;
       break;
     default:
-      WSREP_DEBUG("wsrep OSU failed for %s", wsrep_thd_query(thd));
       break;
   }
+
+  WSREP_DEBUG("wsrep OSU failed for %s", wsrep_thd_query(thd));
 
   /* wsrep_mode = STRICT_REPLICATION, treat as error */
   my_error(ER_GALERA_REPLICATION_NOT_SUPPORTED, MYF(0));
@@ -2551,6 +2597,26 @@ bool wsrep_should_replicate_ddl(THD* thd, const handlerton *hton)
                       ha_resolve_storage_engine_name(hton));
   return false;
 }
+
+bool wsrep_should_replicate_ddl_iterate(THD* thd, const TABLE_LIST* table_list)
+{
+  for (const TABLE_LIST* it= table_list; it; it= it->next_global)
+  {
+    const TABLE* table= it->table;
+    if (table && !it->table_function)
+    {
+      /* If this is partitioned table we need to find out
+         implementing storage engine handlerton.
+      */
+      const handlerton *ht= table->file->partition_ht();
+      if (!ht) ht= table->s->db_type();
+      if (!wsrep_should_replicate_ddl(thd, ht))
+        return false;
+    }
+  }
+  return true;
+}
+
 /*
   Decide if statement should run in TOI.
 
@@ -2659,9 +2725,8 @@ bool wsrep_can_run_in_toi(THD *thd, const char *db, const char *table,
     if (create_info)
     {
       const handlerton *hton= create_info->db_type;
-
       if (!hton)
-	hton= ha_default_handlerton(thd);
+        hton= ha_default_handlerton(thd);
       if (!wsrep_should_replicate_ddl(thd, hton))
         return false;
     }
@@ -2797,7 +2862,6 @@ fail:
   unireg_abort(1);
 }
 
-
 /*
   returns:
    0: statement was replicated as TOI
@@ -2813,10 +2877,20 @@ static int wsrep_TOI_begin(THD *thd, const char *db, const char *table,
   DBUG_ASSERT(wsrep_OSU_method_get(thd) == WSREP_OSU_TOI);
 
   WSREP_DEBUG("TOI Begin: %s", wsrep_thd_query(thd));
+  DEBUG_SYNC(thd, "wsrep_toi_begin");
 
-  if (wsrep_can_run_in_toi(thd, db, table, table_list, create_info) == false)
+  if (!wsrep_ready_get() ||
+      wsrep_can_run_in_toi(thd, db, table, table_list, create_info) == false)
   {
     WSREP_DEBUG("No TOI for %s", wsrep_thd_query(thd));
+    if (!wsrep_ready_get())
+    {
+      my_error(ER_GALERA_REPLICATION_NOT_SUPPORTED, MYF(0));
+      push_warning_printf(thd, Sql_condition::WARN_LEVEL_WARN,
+                          ER_GALERA_REPLICATION_NOT_SUPPORTED,
+                          "Galera cluster is not ready to execute replication");
+      return -1;
+    }
     return 1;
   }
 
@@ -2865,51 +2939,33 @@ static int wsrep_TOI_begin(THD *thd, const char *db, const char *table,
   if (ret)
   {
     DBUG_ASSERT(cs.current_error());
-    WSREP_DEBUG("to_execute_start() failed for %llu: %s, seqno: %lld",
-                thd->thread_id, wsrep_thd_query(thd),
-                (long long)wsrep_thd_trx_seqno(thd));
+    WSREP_WARN("TO isolation error %s for : %s.%s, sql: %s. ",
+               wsrep::to_c_string(cs.current_error()),
+               (db ? db : "(null)"),
+               (table ? table : " "),
+               wsrep_thd_query(thd));
 
     /* jump to error handler in mysql_execute_command() */
     switch (cs.current_error())
     {
     case wsrep::e_size_exceeded_error:
-      WSREP_WARN("TO isolation failed for: %d, schema: %s, sql: %s. "
-                 "Maximum size exceeded.",
-                 ret,
-                 (thd->db.str ? thd->db.str : "(null)"),
-                 wsrep_thd_query(thd));
       my_error(ER_UNKNOWN_ERROR, MYF(0), "Maximum writeset size exceeded");
       break;
     case wsrep::e_deadlock_error:
-      WSREP_WARN("TO isolation failed for: %d, schema: %s, sql: %s. "
-                 "Deadlock error.",
-                 ret,
-                 (thd->db.str ? thd->db.str : "(null)"),
-                 wsrep_thd_query(thd));
       my_error(ER_LOCK_DEADLOCK, MYF(0));
       break;
     case wsrep::e_timeout_error:
-      WSREP_WARN("TO isolation failed for: %d, schema: %s, sql: %s. "
-                 "Operation timed out.",
-                 ret,
-                 (thd->db.str ? thd->db.str : "(null)"),
-                 wsrep_thd_query(thd));
       my_error(ER_LOCK_WAIT_TIMEOUT, MYF(0));
       break;
     default:
-      WSREP_WARN("TO isolation failed for: %d, schema: %s, sql: %s. "
-                 "Check your wsrep connection state and retry the query.",
-                 ret,
-                 (thd->db.str ? thd->db.str : "(null)"),
-                 wsrep_thd_query(thd));
-
       if (!thd->is_error())
       {
-        push_warning_printf(thd, Sql_state_errno_level::WARN_LEVEL_ERROR,
-                            ER_LOCK_DEADLOCK,
-                            "WSREP replication failed. Check "
-                            "your wsrep connection state and retry the query.");
         my_error(ER_LOCK_DEADLOCK, MYF(0));
+        push_warning_printf(thd, Sql_condition::WARN_LEVEL_WARN,
+                            ER_LOCK_DEADLOCK,
+                            "WSREP replication failed with error %s. "
+                            "Check your wsrep connection state and retry the query.",
+                            wsrep::to_c_string(cs.current_error()));
       }
     }
     rc= -1;
@@ -3053,12 +3109,13 @@ int wsrep_to_isolation_begin(THD *thd, const char *db_, const char *table_,
                              const wsrep::key_array *fk_tables,
                              const HA_CREATE_INFO *create_info)
 {
+  DEBUG_SYNC(thd, "wsrep_kill_thd_before_enter_toi");
   mysql_mutex_lock(&thd->LOCK_thd_kill);
   const killed_state killed = thd->killed;
   mysql_mutex_unlock(&thd->LOCK_thd_kill);
   if (killed)
   {
-    DBUG_ASSERT(FALSE);
+    /* The thread may have been killed as a result of memory pressure. */
     return -1;
   }
 
@@ -3208,174 +3265,367 @@ void wsrep_to_isolation_end(THD *thd)
   if (wsrep_emulate_bin_log) wsrep_thd_binlog_trx_reset(thd);
 }
 
-#define WSREP_MDL_LOG(severity, msg, schema, schema_len, req, gra)             \
-    WSREP_##severity(                                                          \
-      "%s\n"                                                                   \
-      "schema:  %.*s\n"                                                        \
-      "request: (%llu \tseqno %lld \twsrep (%s, %s, %s) cmd %d %d \t%s)\n"     \
-      "granted: (%llu \tseqno %lld \twsrep (%s, %s, %s) cmd %d %d \t%s)",      \
-      msg, schema_len, schema,                                                 \
-      req->thread_id, (long long)wsrep_thd_trx_seqno(req),                     \
-      wsrep_thd_client_mode_str(req), wsrep_thd_client_state_str(req), wsrep_thd_transaction_state_str(req), \
-      req->get_command(), req->lex->sql_command, req->query(),                 \
-      gra->thread_id, (long long)wsrep_thd_trx_seqno(gra),                     \
-      wsrep_thd_client_mode_str(gra), wsrep_thd_client_state_str(gra), wsrep_thd_transaction_state_str(gra), \
-      gra->get_command(), gra->lex->sql_command, gra->query());
+#define WSREP_MDL_LOG(severity, msg, schema, schema_len, name, name_len, req, gra) \
+    WSREP_##severity(                                                              \
+      "%s\n"                                                                       \
+      "schema.name:  %.*s.%.*s\n"                                                  \
+      "request: (%llu \tseqno %lld \twsrep (%s, %s, %s, BF%d) cmd %d %d \t%s)\n"   \
+      "granted: (%llu \tseqno %lld \twsrep (%s, %s, %s, BF%d) cmd %d %d \t%s)",    \
+      msg, schema_len, schema,                                                     \
+      name_len, name,                                                              \
+      req->thread_id, wsrep_thd_trx_seqno(req),                                    \
+      wsrep_thd_client_mode_str(req), wsrep_thd_client_state_str(req),             \
+      wsrep_thd_transaction_state_str(req), wsrep_thd_is_BF(req, false),           \
+      req->get_command(), req->lex->sql_command, wsrep_thd_query(req),             \
+      gra->thread_id, wsrep_thd_trx_seqno(gra),                                    \
+      wsrep_thd_client_mode_str(gra), wsrep_thd_client_state_str(gra),             \
+      wsrep_thd_transaction_state_str(gra), wsrep_thd_is_BF(gra, false),           \
+      gra->get_command(), gra->lex->sql_command, wsrep_thd_query(gra));
+
+/** Helper function to output wsrep state to a string.
+
+@param thd       thread handle
+@param granted   true if this thread same as thread holding MDL-lock
+@param str       string containing wsrep state
+*/
+static void wsrep_get_state(const THD* thd, const bool granted, String *str)
+{
+  str->append(STRING_WITH_LEN(granted ? "granted " : "request "));
+  str->append_ulonglong((unsigned long long)thd->thread_id);
+  str->append(STRING_WITH_LEN(":"));
+
+  if (WSREP(thd))
+    str->append(STRING_WITH_LEN("WSREP "));
+  if (wsrep_thd_is_BF(thd, false))
+    str->append(STRING_WITH_LEN("BF "));
+  else
+    str->append(STRING_WITH_LEN("LOCAL "));
+  if (thd->wsrep_aborter || wsrep_thd_is_aborting(thd))
+    str->append(STRING_WITH_LEN("ABORTING "));
+  if (wsrep_thd_is_SR(thd))
+    str->append(STRING_WITH_LEN("SR "));
+  if (thd->wsrep_trx().active())
+    str->append(STRING_WITH_LEN("WSREP TRX "));
+  if (wsrep_thd_is_toi(thd))
+    str->append(STRING_WITH_LEN("TOI "));
+  if (wsrep_thd_is_applying(thd))
+    str->append(STRING_WITH_LEN("APPLYING "));
+  if (thd->current_backup_stage != BACKUP_FINISHED)
+    str->append(STRING_WITH_LEN("BACKUP "));
+  if (thd->global_read_lock.is_acquired())
+  {
+    if (thd->lex->type & (REFRESH_READ_LOCK|REFRESH_FOR_EXPORT))
+      str->append(STRING_WITH_LEN("FTFE "));
+    else
+      str->append(STRING_WITH_LEN("FTWRL "));
+  }
+  if (thd->locked_tables_mode == LTM_LOCK_TABLES ||
+      thd->variables.option_bits & OPTION_TABLE_LOCK)
+    str->append(STRING_WITH_LEN("LOCK TABLES "));
+
+  str->append(STRING_WITH_LEN(": "));
+  const char* query= wsrep_thd_query(thd);
+  str->append(query, strlen(query));
+}
+
+/* MDL-log mode */
+typedef enum
+{
+  WSREP_MDL_DEBUG=0,
+  WSREP_MDL_INFO,
+  WSREP_MDL_ERROR
+} wsrep_mdl_log_t;
+
+/** Helper function to log MDL-conflict.
+
+@param level        log level either DEBUG, INFO or ERROR
+@param msg          log message
+@param request_thd  requestor thread
+@param granted_thd  thread holding MDL-lock
+@param ticket       conflicting MDL-ticket
+@param key          MDL-key
+*/
+static void wsrep_mdl_log(wsrep_mdl_log_t level,
+                          const char* msg,
+                          const THD* request_thd,
+                          const THD* granted_thd,
+                          const MDL_ticket *ticket,
+                          const MDL_key *key)
+{
+  const char* schema= key->db_name();
+  const int schema_len= key->db_name_length();
+  const char* name= key->name();
+  const int name_len= key->name_length();
+
+  switch(level)
+  {
+  case WSREP_MDL_DEBUG:
+    WSREP_MDL_LOG(DEBUG, msg,
+                  schema, schema_len, name, name_len,
+                  request_thd, granted_thd);
+    ticket->wsrep_report(wsrep_debug);
+    break;
+  case WSREP_MDL_INFO:
+    WSREP_MDL_LOG(INFO, msg,
+                  schema, schema_len, name, name_len,
+                  request_thd, granted_thd);
+    ticket->wsrep_report(wsrep_debug);
+    break;
+  case WSREP_MDL_ERROR:
+    WSREP_MDL_LOG(ERROR, msg,
+                  schema, schema_len, name, name_len,
+                  request_thd, granted_thd);
+    ticket->wsrep_report(true);
+    break;
+  default:
+    DBUG_ASSERT(0); // bug
+    break;
+  }
+}
+
+/** Helper function to dump wsrep state to error log.
+
+@param msg         Message for error log
+@param thd         Thread handle
+@param granted     true if this thread is holding MDL-lock
+*/
+static void wsrep_log_state(const char *msg, const THD *thd, bool granted)
+{
+  char buff[2048];
+  String buffer(buff, sizeof(buff), system_charset_info);
+  wsrep_get_state(thd, granted, &buffer);
+  WSREP_DEBUG(msg, buffer.c_ptr());
+}
+
+/** This function handles MDL-conflict when thread holding MDL-lock
+    (granted_thd) is TOI or applying i.e BF.
+
+    If granted_thd is aborting
+      wait for MDL-locks to be released
+    else if granted_thd is SR and requestor is DDL
+      abort granted_thd
+    else
+      not possible BF-BF case
+
+@param request_thd  requestor thread
+@param granted_thd  thread holding conflicting MDL-lock
+@param ticket       conflicting MDL-ticket
+@param key          MDL key
+*/
+static void wsrep_handle_granted_bf(
+             THD* request_thd,
+             THD* granted_thd,
+             const MDL_ticket *ticket,
+             const MDL_key *key)
+{
+  mysql_mutex_assert_owner(&granted_thd->LOCK_thd_kill);
+  mysql_mutex_assert_owner(&granted_thd->LOCK_thd_data);
+
+  if (wsrep_debug)
+  {
+    wsrep_log_state("wsrep_handle_granted_bf() : (%s)", request_thd, false);
+    wsrep_log_state("wsrep_handle_granted_bf() : (%s)", granted_thd, true);
+  }
+
+  if (wsrep_thd_is_aborting(granted_thd))
+  {
+    // Granted thread is aborting, we wait it to release MDL-locs
+  }
+  else if (wsrep_thd_is_SR(granted_thd) && wsrep_thd_is_toi(request_thd))
+  {
+    // Granted thread is executing streaming replication and request is DDL,
+    // abort granted
+    wsrep_mdl_log(WSREP_MDL_INFO, "MDL conflict, DDL vs SR",
+                  request_thd, granted_thd, ticket, key);
+    wsrep_abort_thd(request_thd, granted_thd, 1);
+  }
+  else
+  {
+    // This case BF-BF is not possible so fail on debug
+    wsrep_mdl_log(WSREP_MDL_ERROR, "MDL BF-BF conflict",
+                  request_thd, granted_thd, ticket, key);
+    DBUG_ASSERT(!(wsrep_thd_is_BF(granted_thd, false) &&
+                  wsrep_thd_is_BF(request_thd, false)));
+  }
+}
+
+/** This function handles MDL-conflict when thread holding MDL-lock
+    (granted_thd) has ongoing
+    BACKUP
+    OR FLUSH TABLES WITH READ LOCK
+    OR FLUSH TABLES FOR EXPORT
+    OR LOCK TABLES
+
+    Requestor may kill only ongoing BACKUP if user has so configured,
+    all other cases it must wait MDL-lock to be released.
+
+@param request_thd  requestor thread
+@param granted_thd  thread holding conflicting MDL-lock
+@param ticket       conflicting MDL-ticket
+@param key          MDL key
+*/
+static void wsrep_handle_locked(THD* request_thd,
+                                THD* granted_thd,
+                                const MDL_ticket *ticket,
+                                const MDL_key *key)
+{
+  mysql_mutex_assert_owner(&granted_thd->LOCK_thd_kill);
+  mysql_mutex_assert_owner(&granted_thd->LOCK_thd_data);
+  DBUG_ASSERT(!wsrep_thd_is_BF(granted_thd, false));
+
+  if (wsrep_debug)
+  {
+    wsrep_log_state("wsrep_handle_locked() : (%s)", request_thd, false);
+    wsrep_log_state("wsrep_handle_locked() : (%s)", granted_thd, true);
+  }
+
+  if (granted_thd->current_backup_stage != BACKUP_FINISHED &&
+      wsrep_check_mode(WSREP_MODE_BF_MARIABACKUP))
+  {
+    // User has allowed killing mariabackup
+    wsrep_mdl_log(WSREP_MDL_INFO, "MDL conflict, ongoing backup",
+                  request_thd, granted_thd, ticket, key);
+    wsrep_abort_thd(request_thd, granted_thd, true);
+  }
+  // else requestor must wait for MDL-lock to be released
+}
+
+/** This function handles MDL-conflict when thread holding MDL-lock
+    (granted_thd) is not BF (brute force) and requestor is
+    BF.
+
+If thread has active wsrep transaction it can be wsrep aborted
+else
+  send KILL_QUERY_HARD and handler abort transaction
+
+@param request_thd  requestor thread
+@param granted_thd  thread holding conflicting MDL-lock
+@param ticket       conflicting MDL-ticket
+@param key          MDL key
+*/
+static void wsrep_abort_granted(THD* request_thd,
+                                THD* granted_thd,
+                                const MDL_ticket *ticket,
+                                const MDL_key *key)
+{
+  mysql_mutex_assert_owner(&granted_thd->LOCK_thd_kill);
+  mysql_mutex_assert_owner(&granted_thd->LOCK_thd_data);
+  DBUG_ASSERT(!wsrep_thd_is_BF(granted_thd, false));
+  DBUG_ASSERT(wsrep_thd_is_BF(request_thd, false));
+
+  if (wsrep_debug)
+  {
+    wsrep_log_state("wsrep_abort_granted() : (%s)", request_thd, false);
+    wsrep_log_state("wsrep_abort_granted() : (%s)", granted_thd, true);
+  }
+
+  wsrep_mdl_log(WSREP_MDL_DEBUG, "MDL conflict-> BF abort",
+                request_thd, granted_thd, ticket, key);
+
+  if (granted_thd->wsrep_trx().active())
+  {
+    // Granted thread has active wsrep transaction, abort it
+    wsrep_abort_thd(request_thd, granted_thd, 1);
+  }
+  else
+  {
+    // Granted thread is not wsrep transaction or it has no
+    // active transaction e.g. CREATE TABLE X AS SELECT,
+    // signal KILL_QUERY and abort transaction
+    granted_thd->awake_no_mutex(KILL_QUERY_HARD);
+    ha_abort_transaction(request_thd, granted_thd, TRUE);
+  }
+}
 
 /**
-  Check if request for the metadata lock should be granted to the requester.
+   This function handles MDL-conflict between thread requesting MDL-lock
+   and thread that already has acquired MDL-lock i.e. granted thread.
+   Either requesting thread will wait for MDL-lock to be released or
+   granted thread will be BF-killed, aborted or signaled with
+   KILL_QUERY_HARD.
+
+  * If requester is not wsrep thread it must wait for MDL to be released.
+  * If requester is not TOI or applying it must wait for MDL to be released.
 
   @param  requestor_ctx        The MDL context of the requestor
   @param  ticket               MDL ticket for the requested lock
+  @param  key                  The key of the object (data) being protected
 
-  @retval TRUE   Lock request can be granted
-  @retval FALSE  Lock request cannot be granted
 */
-
 void wsrep_handle_mdl_conflict(MDL_context *requestor_ctx,
                                const MDL_ticket *ticket,
                                const MDL_key *key)
 {
   THD *request_thd= requestor_ctx->get_thd();
-  THD *granted_thd= ticket->get_ctx()->get_thd();
 
+  /* Note here request_thd == current_thd */
   /* Fallback to the non-wsrep behaviour */
   if (!WSREP(request_thd)) return;
 
-  const char* schema= key->db_name();
-  int schema_len= key->db_name_length();
+  /* Fallback to non-wsrep behaviour if request is not TOI or
+     applying.
+  */
+  if (!wsrep_thd_is_BF(request_thd, FALSE)) return; // requestor needs to wait
 
-  mysql_mutex_lock(&request_thd->LOCK_thd_data);
+  THD *granted_thd= ticket->get_ctx()->get_thd();
 
-  if (wsrep_thd_is_toi(request_thd) ||
-      wsrep_thd_is_applying(request_thd))
+  THD_STAGE_INFO(request_thd, stage_waiting_isolation);
+
+  // Thread should not hold any mutexes below debug sync point
+  DEBUG_SYNC(request_thd, "before_wsrep_thd_abort");
+  DBUG_EXECUTE_IF("sync.before_wsrep_thd_abort", {
+    const char act[]= "now "
+                      "SIGNAL sync.before_wsrep_thd_abort_reached "
+                      "WAIT_FOR signal.before_wsrep_thd_abort";
+    DBUG_ASSERT(!debug_sync_set_action(request_thd, STRING_WITH_LEN(act)));
+  };);
+
+  /* We should hold
+     THD::LOCK_thd_data to protect granted from concurrent usage
+     and THD::LOCK_thd_kill to protect it from disconnect or delete.
+  */
+  mysql_mutex_lock(&granted_thd->LOCK_thd_kill);
+  mysql_mutex_lock(&granted_thd->LOCK_thd_data);
+
+  if (wsrep_debug)
   {
-    WSREP_DEBUG("wsrep_handle_mdl_conflict request TOI/APPLY for %s",
-                wsrep_thd_query(request_thd));
-    THD_STAGE_INFO(request_thd, stage_waiting_isolation);
-    mysql_mutex_unlock(&request_thd->LOCK_thd_data);
-    WSREP_MDL_LOG(DEBUG, "MDL conflict ", schema, schema_len,
-                  request_thd, granted_thd);
-    ticket->wsrep_report(wsrep_debug);
+    wsrep_log_state("wsrep_handle_mdl_conflict() : (%s)", request_thd, false);
+    wsrep_log_state("wsrep_handle_mdl_conflict() : (%s)", granted_thd, true);
+  }
 
-    DEBUG_SYNC(request_thd, "before_wsrep_thd_abort");
-    DBUG_EXECUTE_IF("sync.before_wsrep_thd_abort", {
-      const char act[]= "now "
-                        "SIGNAL sync.before_wsrep_thd_abort_reached "
-                        "WAIT_FOR signal.before_wsrep_thd_abort";
-      DBUG_ASSERT(!debug_sync_set_action(request_thd, STRING_WITH_LEN(act)));
-    };);
-
-    /* Here we will call wsrep_abort_transaction so we should hold
-    THD::LOCK_thd_data to protect victim from concurrent usage
-    and THD::LOCK_thd_kill to protect from disconnect or delete.
-
-    */
-    mysql_mutex_lock(&granted_thd->LOCK_thd_kill);
-    mysql_mutex_lock(&granted_thd->LOCK_thd_data);
-
-    if (granted_thd->wsrep_aborter != 0)
-    {
-      DBUG_ASSERT(granted_thd->wsrep_aborter == request_thd->thread_id);
-      WSREP_DEBUG("BF thread waiting for a victim to release locks");
-    }
-    else if (wsrep_thd_is_toi(granted_thd) ||
-             wsrep_thd_is_applying(granted_thd))
-    {
-      if (wsrep_thd_is_aborting(granted_thd))
-      {
-        WSREP_DEBUG("BF thread waiting for SR in aborting state for %s",
-                    wsrep_thd_query(request_thd));
-        THD_STAGE_INFO(request_thd, stage_waiting_isolation);
-        ticket->wsrep_report(wsrep_debug);
-      }
-      else if (wsrep_thd_is_SR(granted_thd) && !wsrep_thd_is_SR(request_thd))
-      {
-        WSREP_MDL_LOG(INFO, "MDL conflict, DDL vs SR",
-                      schema, schema_len, request_thd, granted_thd);
-        WSREP_DEBUG("wsrep_handle_mdl_conflict DDL vs SR for %s",
-                    wsrep_thd_query(request_thd));
-        THD_STAGE_INFO(request_thd, stage_waiting_isolation);
-        wsrep_abort_thd(request_thd, granted_thd, 1);
-      }
-      else
-      {
-        WSREP_MDL_LOG(INFO, "MDL BF-BF conflict", schema, schema_len,
-                      request_thd, granted_thd);
-        ticket->wsrep_report(true);
-        mysql_mutex_unlock(&granted_thd->LOCK_thd_data);
-        mysql_mutex_unlock(&granted_thd->LOCK_thd_kill);
-        unireg_abort(1);
-      }
-    }
-    else if (granted_thd->lex->sql_command == SQLCOM_FLUSH ||
-            /* System transactions with explicit locks are BACKUP. */
-            (granted_thd->system_thread != NON_SYSTEM_THREAD &&
-             granted_thd->mdl_context.has_explicit_locks()))
-    {
-      WSREP_DEBUG("BF thread waiting for FLUSH for %s",
-                  wsrep_thd_query(request_thd));
-      THD_STAGE_INFO(request_thd, stage_waiting_ddl);
-      ticket->wsrep_report(wsrep_debug);
-      if (granted_thd->current_backup_stage != BACKUP_FINISHED &&
-	  wsrep_check_mode(WSREP_MODE_BF_MARIABACKUP))
-      {
-	wsrep_abort_thd(request_thd, granted_thd, 1);
-      }
-    }
-    else if (request_thd->lex->sql_command == SQLCOM_DROP_TABLE)
-    {
-      WSREP_DEBUG("DROP caused BF abort, conf %s for %s",
-                  wsrep_thd_transaction_state_str(granted_thd),
-                  wsrep_thd_query(request_thd));
-      THD_STAGE_INFO(request_thd, stage_waiting_isolation);
-      ticket->wsrep_report(wsrep_debug);
-      wsrep_abort_thd(request_thd, granted_thd, 1);
-    }
-    else
-    {
-      WSREP_MDL_LOG(DEBUG, "MDL conflict-> BF abort", schema, schema_len,
-                    request_thd, granted_thd);
-      WSREP_DEBUG("wsrep_handle_mdl_conflict -> BF abort for %s",
-                  wsrep_thd_query(request_thd));
-      THD_STAGE_INFO(request_thd, stage_waiting_isolation);
-      ticket->wsrep_report(wsrep_debug);
-
-      if (granted_thd->wsrep_trx().active())
-      {
-        wsrep_abort_thd(request_thd, granted_thd, 1);
-      }
-      else
-      {
-        /*
-          Granted_thd is likely executing with wsrep_on=0. If the requesting
-          thd is BF, BF abort and wait.
-        */
-        if (wsrep_thd_is_BF(request_thd, FALSE))
-        {
-          granted_thd->awake_no_mutex(KILL_QUERY_HARD);
-          ha_abort_transaction(request_thd, granted_thd, TRUE);
-        }
-        else
-        {
-	  WSREP_MDL_LOG(INFO, "MDL unknown BF-BF conflict",
-                        schema, schema_len,
-                        request_thd, granted_thd);
-	  ticket->wsrep_report(true);
-          mysql_mutex_unlock(&granted_thd->LOCK_thd_data);
-          mysql_mutex_unlock(&granted_thd->LOCK_thd_kill);
-	  unireg_abort(1);
-        }
-      }
-    }
-    mysql_mutex_unlock(&granted_thd->LOCK_thd_data);
-    mysql_mutex_unlock(&granted_thd->LOCK_thd_kill);
-    DEBUG_SYNC(request_thd, "after_wsrep_thd_abort");
+  if (granted_thd->wsrep_aborter != 0)
+  {
+    // Granted thread has being already selected as a victim for
+    // BF kill, we can wait until it releases MDL-lock
+    DBUG_ASSERT(granted_thd->wsrep_aborter == request_thd->thread_id);
+  }
+  else if (granted_thd->current_backup_stage != BACKUP_FINISHED ||
+           granted_thd->global_read_lock.is_acquired() ||
+           granted_thd->locked_tables_mode == LTM_LOCK_TABLES ||
+           granted_thd->variables.option_bits & OPTION_TABLE_LOCK)
+  {
+  /* Granted thread has
+     ongoing BACKUP OR
+     ongoing FLUSH TABLES WITH READ LOCK OR
+     ongoing FLUSH TABLES FOR EXPORT OR
+     ongoing LOCK TABLES
+  */
+    wsrep_handle_locked(request_thd, granted_thd, ticket, key);
+  }
+  else if (wsrep_thd_is_BF(granted_thd, FALSE))
+  {
+    // Granted thread is either TOI or applying
+    wsrep_handle_granted_bf(request_thd, granted_thd, ticket, key);
   }
   else
   {
-    mysql_mutex_unlock(&request_thd->LOCK_thd_data);
+    // Granted thread is not brute-force thread, we can abort it
+    wsrep_abort_granted(request_thd, granted_thd, ticket, key);
   }
+
+  mysql_mutex_unlock(&granted_thd->LOCK_thd_data);
+  mysql_mutex_unlock(&granted_thd->LOCK_thd_kill);
+  DEBUG_SYNC(request_thd, "after_wsrep_thd_abort");
 }
 
 /**/
@@ -3726,25 +3976,25 @@ wsrep_error_label:
 
 int wsrep_create_trigger_query(THD *thd, uchar** buf, size_t* buf_len)
 {
-  LEX *lex= thd->lex;
   String stmt_query;
 
   LEX_CSTRING definer_user;
   LEX_CSTRING definer_host;
 
-  if (!lex->definer)
+  LEX_USER *definer= thd->lex->definer;
+  if (!definer)
   {
     if (!thd->slave_thread)
     {
-      if (!(lex->definer= create_default_definer(thd, false)))
+      if (!(definer= create_default_definer(thd, false)))
         return 1;
     }
   }
 
-  if (lex->definer)
+  if (definer)
   {
     /* SUID trigger. */
-    LEX_USER *d= get_current_user(thd, lex->definer);
+    LEX_USER *d= get_current_user(thd, definer);
 
     if (!d)
       return 1;
@@ -3838,6 +4088,7 @@ void* start_wsrep_THD(void *arg)
 
   thd->system_thread= SYSTEM_THREAD_SLAVE_SQL;
   thd->security_ctx->skip_grants();
+  thd->security_ctx->user = (char *)wsrep_user;
 
   /* handle_one_connection() again... */
   thd->mark_connection_idle();
@@ -3982,31 +4233,45 @@ bool wsrep_consistency_check(THD *thd)
   return thd->wsrep_consistency_check == CONSISTENCY_CHECK_RUNNING;
 }
 
-// Wait until wsrep has reached ready state
-void wsrep_wait_ready(THD *thd)
+bool wsrep_wait_ready(THD *thd)
 {
   // First check not locking the mutex.
-  if (wsrep_ready)
-    return;
+  switch (wsrep_state.load()) {
+  case NOT_READY:
+    break;
+  case READY:
+    return true;
+  case IN_SHUTDOWN:
+    return false;
+  }
 
   mysql_mutex_lock(&LOCK_wsrep_ready);
-  while(!wsrep_ready)
+  while(!wsrep_state)
   {
     WSREP_INFO("Waiting to reach ready state");
     mysql_cond_wait(&COND_wsrep_ready, &LOCK_wsrep_ready);
   }
-  WSREP_INFO("ready state reached");
   mysql_mutex_unlock(&LOCK_wsrep_ready);
+  WSREP_INFO("ready state reached");
+  /* It may happen we stop waiting and immediately transition
+     to not ready state when we reach this line. It's a spurious
+     wakeup we cannot deal with, but the best we can do is to return
+     readiness indication. That's why we should compare to
+     IN_SHUTDOWN rather than returning wsrep_ready_get(). */
+  return wsrep_state != IN_SHUTDOWN;
 }
 
 void wsrep_ready_set(bool ready_value)
 {
   WSREP_DEBUG("Setting wsrep_ready to %d", ready_value);
   mysql_mutex_lock(&LOCK_wsrep_ready);
-  wsrep_ready= ready_value;
-  // Signal if we have reached ready state
-  if (ready_value)
-    mysql_cond_signal(&COND_wsrep_ready);
+  /* Only transition if we're not shutting down. */
+  if (wsrep_state != IN_SHUTDOWN) {
+    wsrep_state= ready_value ? READY : NOT_READY;
+    // Signal if we have reached ready state
+    if (ready_value)
+      mysql_cond_signal(&COND_wsrep_ready);
+  }
   mysql_mutex_unlock(&LOCK_wsrep_ready);
 }
 
@@ -4097,4 +4362,82 @@ bool wsrep_table_list_has_non_temp_tables(THD *thd, TABLE_LIST *tables)
     }
   }
   return false;
+}
+
+bool wsrep_foreign_key_append(THD *thd, FOREIGN_KEY_INFO *fk)
+{
+  if (WSREP(thd) && !thd->wsrep_applier &&
+      wsrep_is_active(thd) &&
+      (sql_command_flags[thd->lex->sql_command] &
+       (CF_UPDATES_DATA | CF_DELETES_DATA)))
+  {
+    wsrep::key key(wsrep::key::shared);
+    key.append_key_part(fk->foreign_db->str, fk->foreign_db->length);
+    key.append_key_part(fk->foreign_table->str, fk->foreign_table->length);
+
+    if (thd->wsrep_cs().append_key(key))
+    {
+      WSREP_ERROR("Appending table key failed: %s",
+                  wsrep_thd_query(thd));
+      sql_print_information("Failed Foreign key referenced table found: "
+                            "%s.%s",
+                            fk->foreign_db->str,
+                            fk->foreign_table->str);
+      return true;
+    }
+
+    DBUG_EXECUTE_IF(
+      "wsrep_print_foreign_keys_table",
+      sql_print_information("Foreign key referenced table found: %s.%s",
+                            fk->foreign_db->str,
+                            fk->foreign_table->str);
+    );
+  }
+
+  return false;
+}
+
+void wsrep_report_query_interrupted(const THD *thd, const char *file, const int line)
+{
+  const wsrep::client_error ce= wsrep_current_error(thd);
+  const enum wsrep::provider::status status= wsrep_current_error_status(thd);
+
+  WSREP_DEBUG("Query %s interrupted client_error %s provider_status %s in %s:%d",
+              wsrep_thd_query(thd),
+              wsrep::to_string(ce).c_str(),
+              wsrep::provider::to_string(status).c_str(),
+              file, line);
+
+  if (ce != wsrep::e_success)
+  {
+    push_warning_printf((THD *)thd, Sql_condition::WARN_LEVEL_WARN,
+                        ER_QUERY_INTERRUPTED,
+                        "Query interrupted or killed client_error: %s provider_status: %s killed: %d",
+                        wsrep::to_string(ce).c_str(),
+                        wsrep::provider::to_string(status).c_str(),
+                        thd->killed);
+  }
+}
+
+const std::string wsrep_get_server_uuid()
+{
+  std::string server_uuid;
+  const wsrep::gtid& gtid= Wsrep_server_state::instance().provider().last_committed_gtid();
+  std::ostringstream uuid_oss;
+  uuid_oss <<  gtid.id();
+  server_uuid= uuid_oss.str();
+  return server_uuid;
+}
+
+const std::string wsrep_get_checkpoint()
+{
+  const Wsrep_server_state& server_state= Wsrep_server_state::instance();
+  const wsrep::gtid& gtid= server_state.provider().last_committed_gtid();
+  std::ostringstream gtid_oss;
+  gtid_oss << gtid;
+
+  // Build checkpoint using wsrep_start_posistion format
+  std::string wsrep_checkpoint= gtid_oss.str();
+
+  return wsrep_checkpoint;
 }

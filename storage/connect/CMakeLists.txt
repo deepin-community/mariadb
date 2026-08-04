@@ -46,7 +46,7 @@ user_connect.h valblk.h value.h xindex.h xobject.h xtable.h)
 #
 # Definitions that are shared for all OSes
 #
-add_definitions( -DMARIADB -DFORCE_INIT_OF_VARS -Dconnect_EXPORTS)
+add_definitions( -DMARIADB -Dconnect_EXPORTS)
 add_definitions( -DHUGE_SUPPORT -DGZ_SUPPORT )
 
 macro(DISABLE_WARNING W)
@@ -58,7 +58,8 @@ endmacro()
 # OS specific C flags, definitions and source files.
 #
 IF(UNIX)
-  MY_CHECK_AND_SET_COMPILER_FLAG("-Wall -Wmissing-declarations")
+  MY_CHECK_AND_SET_COMPILER_FLAG("-Wall")
+  MY_CHECK_AND_SET_COMPILER_FLAG("-Wmissing-declarations")
   if(NOT WITH_WARNINGS)
     DISABLE_WARNING("unused-function")
     DISABLE_WARNING("unused-variable")
@@ -312,9 +313,14 @@ ENDIF(CONNECT_WITH_JDBC)
 OPTION(CONNECT_WITH_ZIP "Compile CONNECT storage engine with ZIP support" ON)
 
 IF(CONNECT_WITH_ZIP)
-  SET(CONNECT_SOURCES ${CONNECT_SOURCES} filamzip.cpp tabzip.cpp unzip.c ioapi.c zip.c
-    filamzip.h tabzip.h ioapi.h unzip.h zip.h)
+  SET(MINIZIP_SOURCES unzip.c ioapi.c zip.c)
+  SET(CONNECT_SOURCES ${CONNECT_SOURCES} ${MINIZIP_SOURCES} filamzip.cpp
+    tabzip.cpp filamzip.h tabzip.h)
   add_definitions(-DZIP_SUPPORT -DNOCRYPT)
+  SET_SOURCE_FILES_PROPERTIES(${MINIZIP_SOURCES} PROPERTIES COMPILE_FLAGS "\
+    $<${have_C__Wmissing_declarations}:-Wno-missing-declarations> \
+    $<${have_C__Wdeclaration_after_statement}:-Wno-declaration-after-statement> \
+  ")
 ENDIF(CONNECT_WITH_ZIP)
 ADD_FEATURE_INFO(CONNECT_ZIP CONNECT_WITH_ZIP "Support for ZIP in the CONNECT storage engine")
 
@@ -412,14 +418,16 @@ IF(NOT TARGET connect)
   RETURN()
 ENDIF()
 
-IF(MSVC AND (CMAKE_CXX_FLAGS MATCHES "/MP"))
+IF(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
   # domdoc.cpp uses compiler directive #import which is not compatible
   # with the /MP option, resulting in  compiler error C2813.
   # Remove /MP for this file.
+  GET_TARGET_PROPERTY(CURRENT_COMPILE_OPTIONS connect COMPILE_OPTIONS)
+  LIST(REMOVE_ITEM CURRENT_COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:C,CXX>:/MP>")
+  SET_TARGET_PROPERTIES(connect PROPERTIES COMPILE_OPTIONS "${CURRENT_COMPILE_OPTIONS}")
   SET(src_list ${CONNECT_SOURCES})
   LIST(FIND src_list  domdoc.cpp idx)
   IF(idx GREATER -1)
-    STRING(REPLACE "/MP" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
     LIST(REMOVE_AT src_list ${idx})
     SET_SOURCE_FILES_PROPERTIES(${src_list} PROPERTIES COMPILE_FLAGS "/MP")
   ENDIF()

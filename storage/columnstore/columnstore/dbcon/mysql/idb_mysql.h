@@ -24,14 +24,29 @@
 #error mcsconfig.h was included before idb_mysql.h
 #endif
 
-
-//#define INFINIDB_DEBUG
-//#define DEBUG_WALK_COND
+// #define INFINIDB_DEBUG
+// #define DEBUG_WALK_COND
 
 #define MYSQL_SERVER 1  // needed for definition of struct THD in mysql_priv.h
 #define USE_CALPONT_REGEX
 
 #undef LOG_INFO
+
+/*
+  Prevent rpl_master_info_file.h (transitively included via sql_lex.h) from
+  being fully parsed. Its inline static VALUE_MAP (std::unordered_map with
+  Info_file::Mem_fn) creates a complex template instantiation that produces
+  an unresolvable symbol when ha_columnstore.so is loaded by the server.
+  ColumnStore does not use any replication info file types, so a forward
+  declaration of Master_info_file (needed by LEX_MASTER_INFO in sql_lex.h)
+  is sufficient.
+*/
+#ifndef RPL_MASTER_INFO_FILE_H
+#define RPL_MASTER_INFO_FILE_H
+struct Master_info_file;
+enum struct enum_master_use_gtid {};
+enum struct trilean {};
+#endif
 
 #ifdef _DEBUG
 #ifndef SAFE_MUTEX
@@ -54,6 +69,8 @@
 #define DBUG_OFF 1
 #endif
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "sql_plugin.h"
 #include "sql_table.h"
 #include "sql_select.h"
@@ -66,6 +83,38 @@
 #include "rpl_rli.h"
 #include "my_dbug.h"
 #include "sql_show.h"
+#if MYSQL_VERSION_ID >= 110406
+#include "opt_histogram_json.h"
+#else
+// Mock Histogram_bucket for MySQL < 11.4
+struct Histogram_bucket
+{
+  std::string start_value;
+
+  double cum_fract;
+
+  longlong ndv;
+};
+
+class Histogram_json_hb
+{
+  std::vector<Histogram_bucket> buckets;
+
+  std::string last_bucket_end_endp;
+
+public:
+  const std::vector<Histogram_bucket>& get_json_histogram() const
+  {
+    return buckets;
+  }
+
+  const std::string& get_last_bucket_end_endp() const
+  {
+    return last_bucket_end_endp;
+  }
+};
+#endif
+#pragma GCC diagnostic pop
 
 // Now clean up the pollution as best we can...
 #include "mcsconfig_conflicting_defs_undef.h"
@@ -101,4 +150,3 @@ inline char* idb_mysql_query_str(THD* thd)
 #endif
 }
 }  // namespace
-

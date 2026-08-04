@@ -85,6 +85,11 @@ config WOLFSSL_PSK
   help
     Enable PSK support
 
+config WOLFSSL_MLKEM
+  bool "wolfSSL PQC ML-KEM support"
+  help
+    Enable PQC ML-KEM support for Key Exchange
+
 config WOLFSSL_MAX_FRAGMENT_LEN
   int
   default 3
@@ -100,11 +105,24 @@ config WOLFCRYPT_ARMASM
 	  wolfCrypt ARM (ARMv8/ARMv7) assembly support for AES, SHA-2, SHA-3,
 	  ChaCha20/Poly1305 and Curve25519
 
+config WOLFCRYPT_ARMASM_THUMB2
+	bool "wolfCrypt ARM Thumb2 Assembly support"
+	depends on WOLFCRYPT_ARMASM
+	help
+	  Enable Thumb2 assembly optimizations for ARM processors
+
 config WOLFCRYPT_INTELASM
 	bool "wolfCrypt Intel Assembly support"
 	depends on WOLFSSL_BUILTIN
 	help
 	  wolfCrypt Intel Aassembly support (AVX/AVX2/AESNI)
+
+config WOLFSSL_NO_HAVE_MIN_MAX
+	bool "Force wolfSSL to use its own min/max"
+	help
+	  Disable this if Zephyr min()/max() macros cause
+	  issues. By default wolfSSL defers to Zephyr's
+	  min/max on >= 4.3.
 
 config WOLFSSL_DEBUG
 	bool "wolfSSL debug activation"

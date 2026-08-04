@@ -30,7 +30,6 @@
 #include <errno.h>
 #include <sys/stat.h>
 #include <fcntl.h>
-#include <ext/stdio_filebuf.h>
 
 #include <boost/interprocess/shared_memory_object.hpp>
 #include <boost/interprocess/mapped_region.hpp>
@@ -540,7 +539,7 @@ int VBBM::lookup(LBID_t lbid, VER_t verID, OID_t& oid, uint32_t& fbo) const
 {
   int index, prev, bucket;
 
-  //#ifdef BRM_DEBUG
+  // #ifdef BRM_DEBUG
   if (lbid < 0)
   {
     log("VBBM::lookup(): lbid must be >= 0", logging::LOG_TYPE_DEBUG);
@@ -553,7 +552,7 @@ int VBBM::lookup(LBID_t lbid, VER_t verID, OID_t& oid, uint32_t& fbo) const
     throw invalid_argument("VBBM::lookup(): verID must be > 1)");
   }
 
-  //#endif
+  // #endif
 
   index = getIndex(lbid, verID, prev, bucket);
 
@@ -986,12 +985,12 @@ void VBBM::loadVersion2(IDBDataFile* in)
   }
 
   size_t readSize = vbbmEntries * sizeof(entry);
-  char* readBuf = new char[readSize];
+  std::unique_ptr<char[]> readBuf(new char[readSize]);
   size_t progress = 0;
   int err;
   while (progress < readSize)
   {
-    err = in->read(readBuf + progress, readSize - progress);
+    err = in->read(readBuf.get() + progress, readSize - progress);
     if (err < 0)
     {
       log_errno("VBBM::load()");
@@ -1005,14 +1004,14 @@ void VBBM::loadVersion2(IDBDataFile* in)
     progress += err;
   }
 
-  VBBMEntry* loadedEntries = (VBBMEntry*)readBuf;
+  VBBMEntry* loadedEntries = reinterpret_cast<VBBMEntry*>(readBuf.get());
   for (i = 0; i < vbbmEntries; i++)
     insert(loadedEntries[i].lbid, loadedEntries[i].verID, loadedEntries[i].vbOID, loadedEntries[i].vbFBO,
            true);
 }
 
-//#include "boost/date_time/posix_time/posix_time.hpp"
-// using namespace boost::posix_time;
+// #include "boost/date_time/posix_time/posix_time.hpp"
+//  using namespace boost::posix_time;
 
 void VBBM::load(string filename)
 {

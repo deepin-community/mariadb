@@ -899,6 +899,9 @@ static int disable_binlog()
 }
 
 
+/* Ok as mysqlcheck is not multi threaded */
+PRAGMA_DISABLE_CHECK_STACK_FRAME
+
 static int handle_request_for_tables(char *tables, size_t length,
                                      my_bool view, my_bool dont_quote)
 {
@@ -981,7 +984,7 @@ static int handle_request_for_tables(char *tables, size_t length,
     DBUG_ASSERT(strlen(op)+strlen(tables)+strlen(options)+8+1 <= query_size);
 
     /* No backticks here as we added them before */
-    query_length= sprintf(query, "%s%s%s %s", op,
+    query_length= snprintf(query, query_size, "%s%s%s %s", op,
                           tab_view, tables, options);
     table_name= tables;
   }
@@ -1010,7 +1013,7 @@ static int handle_request_for_tables(char *tables, size_t length,
   print_result();
   if (opt_flush_tables)
   {
-    query_length= sprintf(query, "FLUSH TABLES %s", table_name);
+    query_length= snprintf(query, query_size, "FLUSH TABLES %s", table_name);
     if (mysql_real_query(sock, query, (ulong)query_length))
     {
       DBerror(sock, query);
@@ -1029,9 +1032,6 @@ static void insert_table_name(DYNAMIC_ARRAY *arr, char *in, size_t dblen)
   my_snprintf(buf, sizeof(buf), "%sQ.%sQ", in, in + dblen + 1);
   insert_dynamic(arr, (uchar*) buf);
 }
-
-/* Ok as mysqlcheck is not multi threaded */
-PRAGMA_DISABLE_CHECK_STACK_FRAME
 
 static void __attribute__((noinline)) print_result()
 {
@@ -1073,7 +1073,7 @@ static void __attribute__((noinline)) print_result()
 	continue;
     }
     if (status && changed)
-      printf("%-50s %s", row[0], row[3]);
+      printf("%-50s %s\n", row[0], row[3]);
     else if (!status && changed)
     {
       /*
@@ -1086,16 +1086,16 @@ static void __attribute__((noinline)) print_result()
       */
       if (!strcmp(row[2],"error") && strstr(row[3],"REPAIR "))
       {
-        printf("%-50s %s", row[0], "Needs upgrade with REPAIR");
+        printf("%-50s %s\n", row[0], "Needs upgrade with REPAIR");
         array4repair= strstr(row[3], "VIEW") ? &views4repair : &tables4repair;
       }
       else if (!strcmp(row[2],"error") && strstr(row[3],"ALTER TABLE"))
       {
-        printf("%-50s %s", row[0], "Needs upgrade with ALTER TABLE FORCE");
+        printf("%-50s %s\n", row[0], "Needs upgrade with ALTER TABLE FORCE");
         array4repair= &tables4rebuild;
       }
       else
-        printf("%s\n%-9s: %s", row[0], row[2], row[3]);
+        printf("%s\n%-9s: %s\n", row[0], row[2], row[3]);
       if (strcmp(row[2],"note"))
       {
         found_error=1;
@@ -1104,9 +1104,8 @@ static void __attribute__((noinline)) print_result()
       }
     }
     else
-      printf("%-9s: %s", row[2], row[3]);
+      printf("%-9s: %s\n", row[2], row[3]);
     strmov(prev, row[0]);
-    putchar('\n');
   }
   /* add the last table to be repaired to the list */
   if (found_error && opt_auto_repair && what_to_do != DO_REPAIR)

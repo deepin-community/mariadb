@@ -33,11 +33,11 @@ class DiskJoinStep : public JobStep
  public:
   DiskJoinStep();
   DiskJoinStep(TupleHashJoinStep*, int djsIndex, int joinerIndex, bool lastOne);
-  virtual ~DiskJoinStep();
+  ~DiskJoinStep() override;
 
-  void run();
-  void join();
-  const std::string toString() const;
+  void run() override;
+  void join() override;
+  const std::string toString() const override;
 
   void loadExistingData(std::vector<rowgroup::RGData>& data);
   uint32_t getIterationCount()
@@ -49,7 +49,7 @@ class DiskJoinStep : public JobStep
  private:
   void initializeFIFO(uint32_t threadCount);
   void processJoinPartitions(const uint32_t threadID, const uint32_t smallSideSizeLimitPerThread,
-                             const vector<joiner::JoinPartition*>& joinPartitions);
+                             const std::vector<joiner::JoinPartition*>& joinPartitions);
   void prepareJobs(const std::vector<joiner::JoinPartition*>& joinPartitions,
                    JoinPartitionJobs& joinPartitionsJobs);
   void outputResult(const std::vector<rowgroup::RGData>& result);
@@ -73,7 +73,7 @@ class DiskJoinStep : public JobStep
   void mainRunner();
   struct Runner
   {
-    Runner(DiskJoinStep* d) : djs(d)
+    explicit Runner(DiskJoinStep* d) : djs(d)
     {
     }
     void operator()()

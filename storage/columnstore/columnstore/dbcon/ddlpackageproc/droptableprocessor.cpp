@@ -178,20 +178,37 @@ DropTableProcessor::DDLResult DropTableProcessor::processPackageInternal(ddlpack
         if (ie.errorCode() == ERR_TABLE_NOT_IN_CATALOG)
         {
           Message::Args args;
-          Message message(1);
-          args.add("Table does not exist in ColumnStore.");
-          message.format(args);
-          result.result = DROP_TABLE_NOT_IN_CATALOG_ERROR;
-          result.message = message;
-          fSessionManager.rolledback(txnID);
-          return result;
+          args.add("Table ");
+          args.add(tableName.schema + "." + tableName.table);
+          args.add(" does not exist in ColumnStore.");
+
+          if (dropTableStmt->fIfExists)  // Check if "IF EXISTS" is specified
+          {
+            Message message(1);  // Informational log level
+            message.format(args);
+            result.result = NO_ERROR;  // Success, no error
+            result.message = message;
+            fSessionManager.committed(txnID);  // No action needed, commit
+            return result;
+          }
+          else
+          {
+            Message message(9);  // Error log level
+            message.format(args);
+            result.result = DROP_TABLE_NOT_IN_CATALOG_ERROR;
+            result.message = message;
+            fSessionManager.rolledback(txnID);
+            return result;
+          }
         }
         else
         {
           result.result = DROP_ERROR;
           Message::Args args;
           Message message(9);
-          args.add("Drop table failed due to ");
+          args.add("Drop table ");
+          args.add(tableName.schema + "." + tableName.table);
+          args.add(" failed due to ");
           args.add(ie.what());
           message.format(args);
           result.message = message;
@@ -298,6 +315,8 @@ DropTableProcessor::DDLResult DropTableProcessor::processPackageInternal(ddlpack
     Oam oam;
 
     // Save qualified tablename, all column, dictionary OIDs, and transaction ID into a file in ASCII format
+    // Reserve space for OIDs
+    oidList.reserve(tableColRidList.size() + dictOIDList.size());
     for (unsigned i = 0; i < tableColRidList.size(); i++)
     {
       if (tableColRidList[i].objnum > 3000)
@@ -342,8 +361,7 @@ DropTableProcessor::DDLResult DropTableProcessor::processPackageInternal(ddlpack
       return result;
     }
 
-    boost::shared_ptr<std::map<int, int> > dbRootPMMap = oamcache->getDBRootToPMMap();
-    pmNum = (*dbRootPMMap)[dbRoot];
+    pmNum = oamcache->getOwnerPM(dbRoot);
 
     try
     {
@@ -408,7 +426,8 @@ DropTableProcessor::DDLResult DropTableProcessor::processPackageInternal(ddlpack
              << endl;
         Message::Args args;
         Message message(9);
-        args.add("Error in dropping table from systables.");
+        args.add(fTxnid.id);
+        args.add(" Error in dropping table from systables.");
         args.add(errorMsg);
         message.format(args);
         result.result = (ResultCode)rc;
@@ -446,7 +465,7 @@ DropTableProcessor::DDLResult DropTableProcessor::processPackageInternal(ddlpack
       return result;
     }
 
-    pmNum = (*dbRootPMMap)[dbRoot];
+    pmNum = oamcache->getOwnerPM(dbRoot);
 
     try
     {
@@ -517,8 +536,7 @@ DropTableProcessor::DDLResult DropTableProcessor::processPackageInternal(ddlpack
 
     if (rc != 0)
     {
-      cout << txnID.id << " rolledback transaction "
-           << " and valid is " << txnID.valid << endl;
+      cout << txnID.id << " rolledback transaction " << " and valid is " << txnID.valid << endl;
       fSessionManager.rolledback(txnID);
     }
     else
@@ -623,6 +641,7 @@ DropTableProcessor::DDLResult DropTableProcessor::processPackageInternal(ddlpack
     auxRoPair.objnum = tableAUXColOid;
     tableColRidList.push_back(auxRoPair);
   }
+  oidList.push_back(roPair.objnum);
 
   // Save the oids to a file
   try
@@ -760,6 +779,7 @@ DropTableProcessor::DDLResult DropTableProcessor::processPackageInternal(ddlpack
   deleteLogFile(DROPTABLE_LOG, roPair.objnum, uniqueId);
   // release the transaction
   // fSessionManager.committed(txnID);
+  tableColRidList.push_back(roPair);
   returnOIDs(tableColRidList, dictOIDList);
   return result;
 }
@@ -949,6 +969,9 @@ TruncTableProcessor::DDLResult TruncTableProcessor::processPackageInternal(ddlpa
 
     dictOIDList = systemCatalogPtr->dictOIDs(userTableName);
 
+    // Reserve space for OIDs (columns + aux column + dictionaries)
+    columnOidList.reserve(tableColRidList.size() + 1);
+    allOidList.reserve(tableColRidList.size() + 1 + dictOIDList.size());
     for (unsigned i = 0; i < tableColRidList.size(); i++)
     {
       if (tableColRidList[i].objnum > 3000)
@@ -1258,8 +1281,7 @@ TruncTableProcessor::DDLResult TruncTableProcessor::processPackageInternal(ddlpa
       bytestream << (uint32_t)colType.compressionType;
     }
 
-    boost::shared_ptr<std::map<int, int> > dbRootPMMap = oamcache->getDBRootToPMMap();
-    pmNum = (*dbRootPMMap)[useDBRoot];
+    pmNum = oamcache->getOwnerPM(useDBRoot);
 
     try
     {

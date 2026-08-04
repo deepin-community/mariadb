@@ -35,8 +35,8 @@
    especially those whose name start with YY_ or yy_.  They are
    private implementation details that can be changed or removed.  */
 
-#ifndef YY_ORA_HOME_BUILDBOT_GIT_MKDIST_SQL_YY_ORACLE_HH_INCLUDED
-# define YY_ORA_HOME_BUILDBOT_GIT_MKDIST_SQL_YY_ORACLE_HH_INCLUDED
+#ifndef YY_ORA_HOME_BUILDBOT_TARBALL_DOCKER_BUILD_MKDIST_SQL_YY_ORACLE_HH_INCLUDED
+# define YY_ORA_HOME_BUILDBOT_TARBALL_DOCKER_BUILD_MKDIST_SQL_YY_ORACLE_HH_INCLUDED
 /* Debug traces.  */
 #ifndef YYDEBUG
 # define YYDEBUG 0
@@ -835,18 +835,13 @@ extern int ORAdebug;
 #if ! defined YYSTYPE && ! defined YYSTYPE_IS_DECLARED
 union YYSTYPE
 {
-#line 195 "/home/buildbot/git/sql/sql_yacc.yy"
+#line 195 "/home/buildbot/tarball-docker/build/server/sql/sql_yacc.yy"
 
   int  num;
   ulong ulong_num;
   ulonglong ulonglong_number;
   longlong longlong_number;
   uint sp_instr_addr;
-  /*
-    Longlong_hybrid does not have a default constructor, hence the
-    default value below.
-  */
-  Longlong_hybrid longlong_hybrid_number= Longlong_hybrid(0, false);
 
   /* structs */
   LEX_CSTRING lex_str;
@@ -884,6 +879,11 @@ union YYSTYPE
   Lex_select_lock select_lock;
   Lex_select_limit select_limit;
   Lex_order_limit_lock *order_limit_lock;
+  struct
+  {
+    longlong num;
+    bool is_unsigned;
+  } longlong_hybrid_number;
 
   /* pointers */
   Lex_ident_sys *ident_sys_ptr;
@@ -902,6 +902,7 @@ union YYSTYPE
   Item_basic_constant *item_basic_constant;
   Key_part_spec *key_part;
   LEX *lex;
+  sp_instr_cfetch *instr_cfetch;
   sp_expr_lex *expr_lex;
   sp_assignment_lex *assignment_lex;
   class sp_lex_cursor *sp_cursor_stmt;
@@ -915,6 +916,7 @@ union YYSTYPE
   List<Statement_information_item> *stmt_info_list;
   List<String> *string_list;
   List<Lex_ident_sys> *ident_sys_list;
+  List<sp_fetch_target> *fetch_target_list;
   Statement_information_item *stmt_info_item;
   String *string;
   TABLE_LIST *table_list;
@@ -985,7 +987,7 @@ union YYSTYPE
     LEX_CSTRING expr_str;
   } expr_and_query_str;
 
-#line 989 "/home/buildbot/git/mkdist/sql/yy_oracle.hh"
+#line 991 "/home/buildbot/tarball-docker/build/mkdist/sql/yy_oracle.hh"
 
 };
 typedef union YYSTYPE YYSTYPE;
@@ -999,4 +1001,4 @@ typedef union YYSTYPE YYSTYPE;
 int ORAparse (THD *thd);
 
 
-#endif /* !YY_ORA_HOME_BUILDBOT_GIT_MKDIST_SQL_YY_ORACLE_HH_INCLUDED  */
+#endif /* !YY_ORA_HOME_BUILDBOT_TARBALL_DOCKER_BUILD_MKDIST_SQL_YY_ORACLE_HH_INCLUDED  */

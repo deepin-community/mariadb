@@ -1,12 +1,12 @@
 /* kcapi_aes.c
  *
- * Copyright (C) 2006-2024 wolfSSL Inc.
+ * Copyright (C) 2006-2026 wolfSSL Inc.
  *
  * This file is part of wolfSSL.
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -19,18 +19,11 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1335, USA
  */
 
-
-
-#ifdef HAVE_CONFIG_H
-    #include <config.h>
-#endif
-
-#include <errno.h>
-
-#include <wolfssl/wolfcrypt/settings.h>
-#include <wolfssl/wolfcrypt/error-crypt.h>
+#include <wolfssl/wolfcrypt/libwolfssl_sources.h>
 
 #if !defined(NO_AES) && defined(WOLFSSL_KCAPI_AES)
+
+#include <errno.h>
 
 #if defined(HAVE_FIPS) && \
     defined(HAVE_FIPS_VERSION) && (HAVE_FIPS_VERSION >= 2)
@@ -45,7 +38,6 @@
 #endif
 
 #include <wolfssl/wolfcrypt/aes.h>
-#include <wolfssl/wolfcrypt/logging.h>
 #include <wolfssl/wolfcrypt/port/kcapi/wc_kcapi.h>
 
 #ifdef NO_INLINE
@@ -65,7 +57,8 @@
         int          ret = 0;
         struct iovec iov;
 
-        if (aes == NULL || out == NULL || in == NULL) {
+        if (aes == NULL || out == NULL || in == NULL ||
+                                                    sz % WC_AES_BLOCK_SIZE != 0) {
             ret = BAD_FUNC_ARG;
         }
 
@@ -278,13 +271,13 @@ int wc_AesGcmEncrypt(Aes* aes, byte* out, const byte* in, word32 sz,
         }
     #else
         ret = posix_memalign((void*)&data, pageSz, dataSz);
-        if (ret < 0) {
+        if (ret != 0) {
             ret = MEMORY_E;
         }
     #endif
     }
 
-    if (ret >= 0) {
+    if (ret == 0) {
         ret = kcapi_aead_setkey(aes->handle, (byte*)aes->devKey, aes->keylen);
         if (ret != 0) {
             WOLFSSL_MSG("GcmEncrypt set key failed");
@@ -300,8 +293,10 @@ int wc_AesGcmEncrypt(Aes* aes, byte* out, const byte* in, word32 sz,
 
     if (ret == 0) {
         kcapi_aead_setassoclen(aes->handle, authInSz);
-        XMEMCPY(data, authIn, authInSz);
-        XMEMCPY(data + authInSz, in, sz);
+        if (authInSz > 0)
+            XMEMCPY(data, authIn, authInSz);
+        if (sz > 0)
+            XMEMCPY(data + authInSz, in, sz);
 
         ret = (int)kcapi_aead_encrypt(aes->handle, data, inbuflen, iv, data,
             outbuflen, KCAPI_ACCESS_HEURISTIC);
@@ -391,13 +386,13 @@ int wc_AesGcmDecrypt(Aes* aes, byte* out, const byte* in, word32 sz,
         }
     #else
         ret = posix_memalign((void*)&data, pageSz, dataSz);
-        if (ret < 0) {
+        if (ret != 0) {
             ret = MEMORY_E;
         }
     #endif
     }
 
-    if (ret >= 0) {
+    if (ret == 0) {
         ret = kcapi_aead_setkey(aes->handle, (byte*)aes->devKey, aes->keylen);
         if (ret != 0) {
             WOLFSSL_MSG("GcmDecrypt set key failed");
@@ -410,8 +405,10 @@ int wc_AesGcmDecrypt(Aes* aes, byte* out, const byte* in, word32 sz,
 
     if (ret == 0) {
         kcapi_aead_setassoclen(aes->handle, authInSz);
-        XMEMCPY(data, authIn, authInSz);
-        XMEMCPY(data + authInSz, in, sz);
+        if (authInSz > 0)
+            XMEMCPY(data, authIn, authInSz);
+        if (sz > 0)
+            XMEMCPY(data + authInSz, in, sz);
         XMEMCPY(data + authInSz + sz, authTag, authTagSz);
 
         ret = (int)kcapi_aead_decrypt(aes->handle, data, inbuflen, iv, data,

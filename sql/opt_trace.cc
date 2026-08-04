@@ -23,6 +23,7 @@
 #include "set_var.h"
 #include "my_json_writer.h"
 #include "sp_head.h"
+#include "item_jsonfunc.h"
 
 #include "rowid_filter.h"
 
@@ -126,7 +127,18 @@ void opt_trace_print_expanded_query(THD *thd, SELECT_LEX *select_lex,
     The output is not very pretty lots of back-ticks, the output
     is as the one in explain extended , lets try to improved it here.
   */
-  writer->add("expanded_query", str.c_ptr_safe(), str.length());
+
+  StringBuffer<1024> escaped_str(system_charset_info);
+  if (st_append_escaped(&escaped_str, &str) == 0)
+  {
+    writer->add("expanded_query", escaped_str.c_ptr_safe(), 
+                                  escaped_str.length());
+  }
+  else
+  {
+    writer->add("expanded_query", 
+      "Error: failed to escape query string for JSON output");
+  }
 }
 
 void opt_trace_disable_if_no_security_context_access(THD *thd)
@@ -711,12 +723,25 @@ void print_best_access_for_table(THD *thd, POSITION *pos)
   DBUG_ASSERT(thd->trace_started());
 
   Json_writer_object obj(thd, "chosen_access_method");
-  obj.
-    add("type", pos->type == JT_ALL ? "scan" : join_type_str[pos->type]).
-    add("rows_read", pos->records_read).
-    add("rows_out", pos->records_out).
-    add("cost", pos->read_time).
-    add("uses_join_buffering", pos->use_join_buffer);
+
+  obj.add("type", pos->type == JT_ALL ? "scan" : join_type_str[pos->type]);
+
+  if (pos->type == JT_EQ_REF || pos->type == JT_REF || pos->type == JT_FT)
+  {
+    obj.add("index", pos->key->table->key_info[pos->key->key].name);
+  }
+
+  if (pos->type == JT_RANGE)
+  {
+    obj.add("index",
+            pos->table->table->key_info[pos->table->quick->index].name);
+  }
+
+  obj.add("rows_read", pos->records_read)
+      .add("rows_out", pos->records_out)
+      .add("cost", pos->read_time)
+      .add("uses_join_buffering", pos->use_join_buffer);
+
   if (pos->range_rowid_filter_info)
   {
     uint key_no= pos->range_rowid_filter_info->get_key_no();

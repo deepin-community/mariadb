@@ -761,8 +761,7 @@ void AlterTableProcessor::addColumn(uint32_t sessionID, execplan::CalpontSystemC
 
   int pmNum = 1;
   OamCache* oamcache = OamCache::makeOamCache();
-  boost::shared_ptr<std::map<int, int> > dbRootPMMap = oamcache->getDBRootToPMMap();
-  pmNum = (*dbRootPMMap)[dbRoot];
+  pmNum = oamcache->getOwnerPM(dbRoot);
 
   boost::shared_ptr<messageqcpp::ByteStream> bsIn;
   // Will create files on each PM as needed.
@@ -925,7 +924,7 @@ void AlterTableProcessor::addColumn(uint32_t sessionID, execplan::CalpontSystemC
       if (rc != 0)
         throw std::runtime_error("Error while calling getSysCatDBRoot ");
 
-      pmNum = (*dbRootPMMap)[dbRoot];
+      pmNum = oamcache->getOwnerPM(dbRoot);
       bs.restart();
       bs << (ByteStream::byte)WE_SVR_UPDATE_SYSTABLE_AUTO;
       bs << uniqueId;
@@ -1252,7 +1251,7 @@ void AlterTableProcessor::addColumn(uint32_t sessionID, execplan::CalpontSystemC
 }
 
 void AlterTableProcessor::dropColumn(uint32_t sessionID, execplan::CalpontSystemCatalog::SCN txnID,
-                                     DDLResult& result, ddlpackage::AtaDropColumn& ataDropColumn,
+                                     DDLResult& /*result*/, ddlpackage::AtaDropColumn& ataDropColumn,
                                      ddlpackage::QualifiedName& fTableName, const uint64_t uniqueId)
 {
   // 1. Get the OIDs for the column
@@ -1317,8 +1316,7 @@ void AlterTableProcessor::dropColumn(uint32_t sessionID, execplan::CalpontSystem
 
   boost::shared_ptr<messageqcpp::ByteStream> bsIn;
   OamCache* oamcache = OamCache::makeOamCache();
-  boost::shared_ptr<std::map<int, int> > dbRootPMMap = oamcache->getDBRootToPMMap();
-  pmNum = (*dbRootPMMap)[dbRoot];
+  pmNum = oamcache->getOwnerPM(dbRoot);
 
   // MCOL-66 The DBRM can't handle concurrent DDL
   boost::mutex::scoped_lock lk(dbrmMutex);
@@ -1379,7 +1377,7 @@ void AlterTableProcessor::dropColumn(uint32_t sessionID, execplan::CalpontSystem
     if (rc != 0)
       throw std::runtime_error("Error while calling getSysCatDBRoot ");
 
-    pmNum = (*dbRootPMMap)[dbRoot];
+    pmNum = oamcache->getOwnerPM(dbRoot);
     bytestream.restart();
     bytestream << (ByteStream::byte)WE_SVR_UPDATE_SYSTABLE_AUTO;
     bytestream << uniqueId;
@@ -1452,7 +1450,7 @@ void AlterTableProcessor::dropColumn(uint32_t sessionID, execplan::CalpontSystem
   if (rc != 0)
     throw std::runtime_error("Error while calling getSysCatDBRoot ");
 
-  pmNum = (*dbRootPMMap)[dbRoot];
+  pmNum = oamcache->getOwnerPM(dbRoot);
 
   try
   {
@@ -1650,10 +1648,11 @@ void AlterTableProcessor::dropColumns(uint32_t sessionID, execplan::CalpontSyste
   }
 }
 
-void AlterTableProcessor::addTableConstraint(uint32_t sessionID, execplan::CalpontSystemCatalog::SCN txnID,
-                                             DDLResult& result,
+void AlterTableProcessor::addTableConstraint(uint32_t /*sessionID*/,
+                                             execplan::CalpontSystemCatalog::SCN /*txnID*/,
+                                             DDLResult& /*result*/,
                                              ddlpackage::AtaAddTableConstraint& ataAddTableConstraint,
-                                             ddlpackage::QualifiedName& fTableName)
+                                             ddlpackage::QualifiedName& /*fTableName*/)
 {
   /*TODO: Check if existing row satisfy the constraint.
   If not, the constraint will not be added. */
@@ -1683,7 +1682,7 @@ void AlterTableProcessor::addTableConstraint(uint32_t sessionID, execplan::Calpo
 }
 
 void AlterTableProcessor::setColumnDefault(uint32_t sessionID, execplan::CalpontSystemCatalog::SCN txnID,
-                                           DDLResult& result,
+                                           DDLResult& /*result*/,
                                            ddlpackage::AtaSetColumnDefault& ataSetColumnDefault,
                                            ddlpackage::QualifiedName& fTableName, const uint64_t uniqueId)
 {
@@ -1705,8 +1704,7 @@ void AlterTableProcessor::setColumnDefault(uint32_t sessionID, execplan::Calpont
 
   int pmNum = 1;
   OamCache* oamcache = OamCache::makeOamCache();
-  boost::shared_ptr<std::map<int, int> > dbRootPMMap = oamcache->getDBRootToPMMap();
-  pmNum = (*dbRootPMMap)[dbRoot];
+  pmNum = oamcache->getOwnerPM(dbRoot);
 
   boost::shared_ptr<messageqcpp::ByteStream> bsIn;
 
@@ -1772,7 +1770,7 @@ void AlterTableProcessor::setColumnDefault(uint32_t sessionID, execplan::Calpont
     throw std::runtime_error(errorMsg);
 }
 void AlterTableProcessor::dropColumnDefault(uint32_t sessionID, execplan::CalpontSystemCatalog::SCN txnID,
-                                            DDLResult& result,
+                                            DDLResult& /*result*/,
                                             ddlpackage::AtaDropColumnDefault& ataDropColumnDefault,
                                             ddlpackage::QualifiedName& fTableName, const uint64_t uniqueId)
 {
@@ -1794,8 +1792,7 @@ void AlterTableProcessor::dropColumnDefault(uint32_t sessionID, execplan::Calpon
 
   int pmNum = 1;
   OamCache* oamcache = OamCache::makeOamCache();
-  boost::shared_ptr<std::map<int, int> > dbRootPMMap = oamcache->getDBRootToPMMap();
-  pmNum = (*dbRootPMMap)[dbRoot];
+  pmNum = oamcache->getOwnerPM(dbRoot);
 
   boost::shared_ptr<messageqcpp::ByteStream> bsIn;
 
@@ -1946,7 +1943,7 @@ void AlterTableProcessor::dropTableConstraint (uint32_t sessionID, execplan::Cal
 #endif
 
 void AlterTableProcessor::renameTable(uint32_t sessionID, execplan::CalpontSystemCatalog::SCN txnID,
-                                      DDLResult& result, ddlpackage::AtaRenameTable& ataRenameTable,
+                                      DDLResult& /*result*/, ddlpackage::AtaRenameTable& ataRenameTable,
                                       ddlpackage::QualifiedName& fTableName, const uint64_t uniqueId)
 {
   /*Steps:
@@ -2000,8 +1997,7 @@ void AlterTableProcessor::renameTable(uint32_t sessionID, execplan::CalpontSyste
 
   boost::shared_ptr<messageqcpp::ByteStream> bsIn;
   OamCache* oamcache = OamCache::makeOamCache();
-  boost::shared_ptr<std::map<int, int> > dbRootPMMap = oamcache->getDBRootToPMMap();
-  pmNum = (*dbRootPMMap)[dbRoot];
+  pmNum = oamcache->getOwnerPM(dbRoot);
 
   try
   {
@@ -2066,7 +2062,7 @@ void AlterTableProcessor::renameTable(uint32_t sessionID, execplan::CalpontSyste
   if (rc != 0)
     throw std::runtime_error("Error while calling getSysCatDBRoot");
 
-  pmNum = (*dbRootPMMap)[dbRoot];
+  pmNum = oamcache->getOwnerPM(dbRoot);
 
   try
   {
@@ -2115,8 +2111,8 @@ void AlterTableProcessor::renameTable(uint32_t sessionID, execplan::CalpontSyste
     throw std::runtime_error(errorMsg);
 }
 
-void AlterTableProcessor::tableComment(uint32_t sessionID, execplan::CalpontSystemCatalog::SCN txnID,
-                                       DDLResult& result, ddlpackage::AtaTableComment& ataTableComment,
+void AlterTableProcessor::tableComment(uint32_t sessionID, execplan::CalpontSystemCatalog::SCN /*txnID*/,
+                                       DDLResult& /*result*/, ddlpackage::AtaTableComment& ataTableComment,
                                        ddlpackage::QualifiedName& fTableName, const uint64_t uniqueId)
 {
   // Currently only process autoincrement values in table comments during alter
@@ -2130,8 +2126,7 @@ void AlterTableProcessor::tableComment(uint32_t sessionID, execplan::CalpontSyst
   int pmNum = 1;
   rc = fDbrm->getSysCatDBRoot(sysOid, dbRoot);
   OamCache* oamcache = OamCache::makeOamCache();
-  boost::shared_ptr<std::map<int, int> > dbRootPMMap = oamcache->getDBRootToPMMap();
-  pmNum = (*dbRootPMMap)[dbRoot];
+  pmNum = oamcache->getOwnerPM(dbRoot);
 
   if (rc != 0)
     throw std::runtime_error("Error while calling getSysCatDBRoot");
@@ -2329,7 +2324,7 @@ void AlterTableProcessor::tableComment(uint32_t sessionID, execplan::CalpontSyst
 }
 
 void AlterTableProcessor::renameColumn(uint32_t sessionID, execplan::CalpontSystemCatalog::SCN txnID,
-                                       DDLResult& result, ddlpackage::AtaRenameColumn& ataRenameColumn,
+                                       DDLResult& /*result*/, ddlpackage::AtaRenameColumn& ataRenameColumn,
                                        ddlpackage::QualifiedName& fTableName, const uint64_t uniqueId)
 {
   /*Steps:
@@ -2353,8 +2348,7 @@ void AlterTableProcessor::renameColumn(uint32_t sessionID, execplan::CalpontSyst
 
   int pmNum = 1;
   OamCache* oamcache = OamCache::makeOamCache();
-  boost::shared_ptr<std::map<int, int> > dbRootPMMap = oamcache->getDBRootToPMMap();
-  pmNum = (*dbRootPMMap)[dbRoot];
+  pmNum = oamcache->getOwnerPM(dbRoot);
   boost::shared_ptr<messageqcpp::ByteStream> bsIn;
 
   CalpontSystemCatalog::TableName tableName;
@@ -2538,7 +2532,7 @@ void AlterTableProcessor::renameColumn(uint32_t sessionID, execplan::CalpontSyst
     if (rc != 0)
       throw std::runtime_error("Error while calling getSysCatDBRoot");
 
-    pmNum = (*dbRootPMMap)[dbRoot];
+    pmNum = oamcache->getOwnerPM(dbRoot);
 
     // send to WES to process
     try

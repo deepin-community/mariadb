@@ -37,11 +37,22 @@ S3_DBROOT1_BRM_PATH = 'data1/systemFiles/dbrm/BRM_saves_current'
 USER = '@DEFAULT_USER@'
 GROUP = '@DEFAULT_GROUP@'
 MINUTE = 60
-HALF_A_MINUTE = 30
+FIVE_SECS = 5
 UNREASONABLE_DELAY = 600
 LOCALHOST = '127.0.0.1'
 API_VERSION = '0.4.0'
 API_PORT = '8640'
+
+LOCALHOST_IPS = {
+    '127.0.0.1',
+    '::1',
+}
+LOCALHOST_HOSTNAMES = {
+    'localhost', 'localhost.localdomain',
+    'localhost4', 'localhost4.localdomain4',
+    'localhost6', 'localhost6.localdomain6',
+}
+LOCALHOSTS = LOCALHOST_IPS.union(LOCALHOST_HOSTNAMES)
 
 
 def get_api_key():
@@ -71,14 +82,12 @@ def cmapi_available(host=LOCALHOST):
     :return: is CMAPI running or not
     :rtype: bool
     """
-    logging.debug(
-        'Detecting CMAPI is up and running on {}.'.format(host)
-    )
+    logging.debug('Detecting CMAPI is up and running on {}.'.format(host))
     url = 'https://{}:{}/notfound'.format(host, API_PORT)
     request = Request(method='POST', url=url)
     ctx = get_unverified_context()
     try:
-        with urlopen(request, context=ctx, timeout=HALF_A_MINUTE) as req:
+        with urlopen(request, context=ctx, timeout=FIVE_SECS) as req:
             _ = req.read().decode('utf-8')
     except HTTPError as exc:
         if exc.code == 404:
@@ -113,7 +122,7 @@ def get_ip_address_by_nic(ifname):
                 struct.pack('256s', bytes(ifname[:15], 'utf-8'))
             )[20:24]
         )
-    except Exception as exc:
+    except Exception:
         logging.debug(
             'Exception while getting IP address of an "{}" interface'.format(
                 ifname
@@ -123,6 +132,60 @@ def get_ip_address_by_nic(ifname):
     finally:
         s.close()
     return ip_addr
+
+
+def get_my_hostnames_aux():
+    """Calculate hostnames for current node based on interface IPs."""
+    hostnames = set()
+    ip_addrs = []
+    for _, nic_name in socket.if_nameindex():
+        ip_addr = get_ip_address_by_nic(nic_name)
+        if ip_addr and ip_addr not in LOCALHOST_IPS:
+            ip_addrs.append(ip_addr)
+    logging.debug('Found ip addresses %s.', ip_addrs)
+
+    for ip_addr in ip_addrs:
+        try:
+            hostnames_3tuple = socket.gethostbyaddr(ip_addr)
+            hostnames.update([hostnames_3tuple[0], *hostnames_3tuple[1]])
+        except Exception:
+            logging.debug(
+                'Exception while getting hostnames for IP "%s"',
+                ip_addr,
+                exc_info=True,
+            )
+
+    logging.debug('Found hostnames %s.', hostnames)
+    return hostnames
+
+
+def get_my_hostnames(max_retries=5, delay_secs=2):
+    """Detect hostnames for current node with retries
+
+    There are possible cases where NIC is not ready yet even after network-online target is reached.
+    So here we added retries to work around it.
+    """
+    attempt = 0
+    hostnames = set()
+    while attempt < max_retries:
+        hostnames = get_my_hostnames_aux()
+
+        if not hostnames or hostnames.issubset(LOCALHOSTS):
+            attempt += 1
+            if attempt < max_retries:
+                logging.debug(
+                    'Hostname detection attempt %d returned only localhost ' \
+                    'hostnames %s, retrying in %d seconds.',
+                    attempt,
+                    hostnames,
+                    delay_secs,
+                )
+                time.sleep(delay_secs)
+                continue
+
+        return hostnames
+
+    return hostnames
 
 
 def is_primary_fallback(current_hostname):
@@ -136,14 +199,14 @@ def is_primary_fallback(current_hostname):
     logging.debug(
         'Current DBRM_Controller/IPAddr is {}'.format(current_hostname)
     )
-    hostnames = set()
-    for _, nic_name in socket.if_nameindex():
-        ip_addr = get_ip_address_by_nic(nic_name)
-        if ip_addr:
-            hostnames_3tuple = socket.gethostbyaddr(ip_addr)
-            hostnames.update([hostnames_3tuple[0], *hostnames_3tuple[1]])
-    logging.debug('Found hostnames {}.'.format(hostnames))
-    return current_hostname in hostnames
+    if current_hostname in LOCALHOSTS:
+        logging.debug('is_primary_fallback result: True (localhost match)')
+        return True
+
+    hostnames = get_my_hostnames()
+    is_primary = current_hostname in hostnames
+    logging.debug('is_primary_fallback result: %s', is_primary)
+    return is_primary
 
 
 def is_node_primary(conf_root):
@@ -167,18 +230,19 @@ def is_node_primary(conf_root):
 
         success = False
         try:
-            with urlopen(request, context=ctx, timeout=HALF_A_MINUTE) as req:
+            with urlopen(request, context=ctx, timeout=FIVE_SECS) as req:
                 response = req.read()
             success = True
         except HTTPError as exc:
             logging.warning(
-                'Something goes wrong while requesting primary status through api. Got response code "{}" with reason "{}".'.format(
-                    exc.code, exc.reason
-                )
+                'Something goes wrong while requesting primary status '
+                'through api. '
+                f'Got response code "{exc.code}" with reason "{exc.reason}".'
             )
         except URLError:
             logging.warning(
-                'CMAPI became unavailable while trying to request primary status.'
+                'CMAPI became unavailable while trying '
+                'to request primary status.'
             )
         except Exception:
             logging.error(
@@ -235,7 +299,8 @@ def get_meta(conf_root, meta_type):
         raise
     except URLError:
         logging.warning(
-            'CMAPI on primary became unavailable while trying to request {} from it.'.format(meta_type)
+            'CMAPI on primary became unavailable while trying '
+            'to request {} from it.'.format(meta_type)
         )
         raise
     except Exception:
@@ -314,7 +379,8 @@ if __name__ == '__main__':
                 subprocess.check_call(CMD, shell=True)
             except subprocess.CalledProcessError as exc:
                 logging.error(
-                    'Failed to start storagemanager. {} exits with {}.'.format(CMD, exc.returncode)
+                    'Failed to start storagemanager. '
+                    f'Command "{cmd}" exits with {exc.returncode}.'
                 )
                 sys.exit(1)
             time.sleep(1)   # allow SM time to init
@@ -396,7 +462,8 @@ if __name__ == '__main__':
                             )
             except Exception as exc:
                 logging.error(
-                    'Failed to detect primary or load BRM data from the primary node.',
+                    'Failed to detect primary or load BRM data from'
+                    'the primary node.',
                     exc_info=True
                 )
                 sys.exit(1)
@@ -443,7 +510,8 @@ if __name__ == '__main__':
     else:
         if s3_enabled:
             logging.info(
-                'brm_saves_currenty returned empty string from read_from_sm_with_retry'
+                'brm_saves_currenty returned empty string from '
+                'read_from_sm_with_retry'
             )
         else:
             logging.info(

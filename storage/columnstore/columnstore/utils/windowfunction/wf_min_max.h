@@ -33,11 +33,12 @@ class WF_min_max : public WindowFunctionType
   }
 
   // pure virtual in base
-  void operator()(int64_t b, int64_t e, int64_t c);
-  WindowFunctionType* clone() const;
-  void resetData();
+  void operator()(int64_t b, int64_t e, int64_t c) override;
+  WindowFunctionType* clone() const override;
+  void resetData() override;
 
-  static boost::shared_ptr<WindowFunctionType> makeFunction(int, const string&, int, WindowFunctionColumn*);
+  static boost::shared_ptr<WindowFunctionType> makeFunction(int, const std::string&, int,
+                                                            WindowFunctionColumn*);
 
  protected:
   T fValue;
@@ -45,4 +46,3 @@ class WF_min_max : public WindowFunctionType
 };
 
 }  // namespace windowfunction
-

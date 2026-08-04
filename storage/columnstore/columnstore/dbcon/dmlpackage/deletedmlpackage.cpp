@@ -143,7 +143,7 @@ int DeleteDMLPackage::buildFromSqlStatement(SqlStatement& sqlStatement)
 /**
  *
  */
-int DeleteDMLPackage::buildFromBuffer(std::string& buffer, int columns, int rows)
+int DeleteDMLPackage::buildFromBuffer(std::string& buffer, int /*columns*/, int rows)
 {
 #ifdef DML_PACKAGE_DEBUG
   // cout << "The data buffer received: " << buffer << endl;
@@ -154,6 +154,8 @@ int DeleteDMLPackage::buildFromBuffer(std::string& buffer, int columns, int rows
   initializeTable();
 
   std::vector<std::string> dataList;
+  // Reserve space for row IDs
+  dataList.reserve(rows);
   typedef boost::tokenizer<boost::char_separator<char> > tokenizer;
   boost::char_separator<char> sep(":");
   tokenizer tokens(buffer, sep);
@@ -200,8 +202,8 @@ int DeleteDMLPackage::buildFromBuffer(std::string& buffer, int columns, int rows
   return retval;
 }
 
-int DeleteDMLPackage::buildFromMysqlBuffer(ColNameList& colNameList, TableValuesMap& tableValuesMap,
-                                           int columns, int rows, NullValuesBitset& nullValues)
+int DeleteDMLPackage::buildFromMysqlBuffer(ColNameList& /*colNameList*/, TableValuesMap& /*tableValuesMap*/,
+                                           int /*columns*/, int /*rows*/, NullValuesBitset& /*nullValues*/)
 {
   int retval = 1;
 

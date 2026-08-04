@@ -101,11 +101,12 @@ class DBRM
   EXPORT DBRM(bool noBRMFcns = false);
   EXPORT ~DBRM();
 
-  EXPORT static void refreshShm()
+  static void refreshShmWithLock()
   {
-    MasterSegmentTableImpl::refreshShm();
-    ExtentMapRBTreeImpl::refreshShm();
-    FreeListImpl::refreshShm();
+    MasterSegmentTableImpl::refreshShmWithLock();
+    ExtentMapRBTreeImpl::refreshShmWithLock();
+    ExtentMapIndexImpl::refreshShmWithLock();
+    FreeListImpl::refreshShmWithLock();
   }
 
   // @bug 1055+ - Added functions below for multiple files per OID enhancement.
@@ -626,7 +627,7 @@ class DBRM
    * The updated lbidList is used by invalidateUncommittedExtentLBIDs().
    * @param lbidList (in and out) This contains the ranges of LBIDs
    */
-  EXPORT void addToLBIDList(uint32_t sessionID, vector<LBID_t>& lbidList);
+  EXPORT void addToLBIDList(uint32_t sessionID, std::vector<LBID_t>& lbidList);
 
   /** @brief Atomically prepare to copy data to the version buffer
    *
@@ -753,7 +754,7 @@ class DBRM
   /* SessionManager interface */
   EXPORT const QueryContext verID();
   EXPORT const QueryContext sysCatVerID();
-  EXPORT uint8_t newCpimportJob(uint32_t &jobId);
+  EXPORT uint8_t newCpimportJob(uint32_t& jobId);
   EXPORT void finishCpimportJob(uint32_t jobId);
   EXPORT const TxnID newTxnID(const SessionManagerServer::SID session, bool block, bool isDDL = false);
   EXPORT void committed(BRM::TxnID& txnid);
@@ -1000,8 +1001,8 @@ class DBRM
   size_t EMIndexShmemFree();
 
  private:
-  DBRM(const DBRM& brm);
-  DBRM& operator=(const DBRM& brm);
+  DBRM(const DBRM& brm) = delete;
+  DBRM& operator=(const DBRM& brm) = delete;
   int8_t send_recv(const messageqcpp::ByteStream& in, messageqcpp::ByteStream& out) throw();
 
   void deleteAISequence(uint32_t OID);  // called as part of deleteOID & deleteOIDs

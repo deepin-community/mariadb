@@ -30,8 +30,8 @@
 #include <sys/types.h>
 #include <vector>
 #include <set>
-#include <unordered_map>
-#include <tr1/unordered_map>
+#include <unordered.h>
+
 #include <mutex>
 
 // #define NDEBUG
@@ -40,7 +40,9 @@
 #include <boost/interprocess/allocators/allocator.hpp>
 #include <boost/interprocess/containers/vector.hpp>
 #include <boost/interprocess/containers/map.hpp>
+
 #include <boost/interprocess/managed_shared_memory.hpp>
+
 #include <boost/interprocess/mapped_region.hpp>
 #include <boost/interprocess/shared_memory_object.hpp>
 #include <boost/unordered_map.hpp>
@@ -96,6 +98,8 @@ using DBRootVec = std::vector<DBRootT>;
 
 // assumed column width when calculating dictionary store extent size
 #define DICT_COL_WIDTH 8
+
+static const uint32_t MAX_EXTENT_SIZE = 8000000;
 
 // valid values for EMEntry.status
 const int16_t EXTENTSTATUSMIN(0);  // equal to minimum valid status value
@@ -162,10 +166,9 @@ struct EMCasualPartition_struct
     int64_t hiVal;
   };
   EXPORT EMCasualPartition_struct();
-  EXPORT EMCasualPartition_struct(const int64_t lo, const int64_t hi, const int32_t seqNum);
-  EXPORT EMCasualPartition_struct(const int128_t bigLo, const int128_t bigHi, const int32_t seqNum);
-  EXPORT EMCasualPartition_struct(const int64_t lo, const int64_t hi, const int32_t seqNum,
-                                  const char status);
+  EXPORT EMCasualPartition_struct(int64_t lo, int64_t hi, int32_t seqNum);
+  EXPORT EMCasualPartition_struct(const int128_t bigLo, const int128_t bigHi, int32_t seqNum);
+  EXPORT EMCasualPartition_struct(int64_t lo, int64_t hi, int32_t seqNum, char status);
   EXPORT EMCasualPartition_struct(const EMCasualPartition_struct& em);
   EXPORT EMCasualPartition_struct& operator=(const EMCasualPartition_struct& em);
 };
@@ -265,12 +268,18 @@ class ExtentMapRBTreeImpl
 
   static ExtentMapRBTreeImpl* makeExtentMapRBTreeImpl(unsigned key, off_t size, bool readOnly = false);
 
+  static void refreshShmWithLock()
+  {
+    boost::mutex::scoped_lock lk(fInstanceMutex);
+    return refreshShm();
+  }
+
   static void refreshShm()
   {
     if (fInstance)
     {
       delete fInstance;
-      fInstance = NULL;
+      fInstance = nullptr;
     }
   }
 
@@ -314,15 +323,22 @@ class ExtentMapRBTreeImpl
 class FreeListImpl
 {
  public:
-  ~FreeListImpl(){};
+  ~FreeListImpl() = default;
 
   static FreeListImpl* makeFreeListImpl(unsigned key, off_t size, bool readOnly = false);
+
+  static void refreshShmWithLock()
+  {
+    boost::mutex::scoped_lock lk(fInstanceMutex);
+    return refreshShm();
+  }
+
   static void refreshShm()
   {
     if (fInstance)
     {
       delete fInstance;
-      fInstance = NULL;
+      fInstance = nullptr;
     }
   }
 
@@ -374,16 +390,24 @@ class FreeListImpl
 class ExtentMapIndexImpl
 {
  public:
-  ~ExtentMapIndexImpl(){};
+  ~ExtentMapIndexImpl() = default;
 
   static ExtentMapIndexImpl* makeExtentMapIndexImpl(unsigned key, off_t size, bool readOnly = false);
   static void refreshShm()
   {
     if (fInstance_)
     {
+      // effectively unmaps a mapped managed shmem segment changing the segment VA address
+      // when mapped next time.
       delete fInstance_;
       fInstance_ = nullptr;
     }
+  }
+
+  static void refreshShmWithLock()
+  {
+    std::lock_guard lk(fInstanceMutex_);
+    return refreshShm();
   }
 
   // The multipliers and constants here are pure theoretical
@@ -492,7 +516,7 @@ class ExtentMap : public Undoable
 {
  public:
   EXPORT ExtentMap();
-  EXPORT ~ExtentMap();
+  EXPORT ~ExtentMap() override;
 
   /** @brief Loads the ExtentMap entries from a file
    *
@@ -997,9 +1021,9 @@ class ExtentMap : public Undoable
 
   EXPORT void setReadOnly();
 
-  EXPORT virtual void undoChanges();
+  EXPORT void undoChanges() override;
 
-  EXPORT virtual void confirmChanges();
+  EXPORT void confirmChanges() override;
 
   EXPORT int markInvalid(const LBID_t lbid, const execplan::CalpontSystemCatalog::ColDataType colDataType);
   EXPORT int markInvalid(const std::vector<LBID_t>& lbids,

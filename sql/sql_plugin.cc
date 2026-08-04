@@ -72,6 +72,8 @@ ulong plugin_maturity;
 
 static LEX_CSTRING MYSQL_PLUGIN_NAME= {STRING_WITH_LEN("plugin") };
 
+enum mysql_plugin_fields { PLUGIN_NAME, PLUGIN_SONAME, PLUGIN_FIELDS_COUNT };
+
 /*
   not really needed now, this map will become essential when we add more
   maturity levels. We cannot change existing maturity constants,
@@ -543,7 +545,9 @@ static my_bool read_mysql_plugin_info(struct st_plugin_dl *plugin_dl,
   /* Determine interface version */
   if (!sym)
   {
-    my_error(ER_CANT_FIND_DL_ENTRY, MyFlags, plugin_interface_version_sym, dlpath);
+    if (!opt_silent_startup)
+      my_error(ER_CANT_FIND_DL_ENTRY, MyFlags, plugin_interface_version_sym,
+               dlpath);
     DBUG_RETURN(TRUE);
   }
   plugin_dl->mariaversion= 0;
@@ -662,8 +666,9 @@ static my_bool read_maria_plugin_info(struct st_plugin_dl *plugin_dl,
       Actually this branch impossible because in case of absence of maria
       version we try mysql version.
     */
-    my_error(ER_CANT_FIND_DL_ENTRY, MyFlags,
-             maria_plugin_interface_version_sym, dlpath);
+    if (!opt_silent_startup)
+      my_error(ER_CANT_FIND_DL_ENTRY, MyFlags,
+               maria_plugin_interface_version_sym, dlpath);
     DBUG_RETURN(TRUE);
   }
   plugin_dl->mariaversion= *(int *)sym;
@@ -777,7 +782,9 @@ static st_plugin_dl *plugin_dl_add(const LEX_CSTRING *dl, myf MyFlags)
   /* Open new dll handle */
   if (!(plugin_dl.handle= dlopen(dlpath, RTLD_NOW)))
   {
-    my_error(ER_CANT_OPEN_LIBRARY, MyFlags, dlpath, errno, my_dlerror(dlpath));
+    if (!opt_silent_startup)
+      my_error(ER_CANT_OPEN_LIBRARY, MyFlags, dlpath, errno,
+               my_dlerror(dlpath));
     goto ret;
   }
   dlopen_count++;
@@ -820,7 +827,8 @@ static st_plugin_dl *plugin_dl_add(const LEX_CSTRING *dl, myf MyFlags)
         my_snprintf(buf, sizeof(buf),
                     "service '%s' interface version mismatch",
                     list_of_services[i].name);
-        my_error(ER_CANT_OPEN_LIBRARY, MyFlags, dlpath, ENOEXEC, buf);
+        if (!opt_silent_startup)
+          my_error(ER_CANT_OPEN_LIBRARY, MyFlags, dlpath, ENOEXEC, buf);
         goto ret;
       }
       tmp_backup[plugin_dl.nbackups++].save(ptr);
@@ -1111,7 +1119,7 @@ static st_plugin_int *plugin_insert_or_reuse(struct st_plugin_int *plugin)
     Requires that a write-lock is held on LOCK_system_variables_hash
 */
 static enum install_status plugin_add(MEM_ROOT *tmp_root, bool if_not_exists,
-                       const LEX_CSTRING *name, LEX_CSTRING *dl, myf MyFlags)
+           const LEX_CSTRING *name, LEX_CSTRING *dl, myf MyFlags)
 {
   struct st_plugin_int tmp, *maybe_dupe;
   struct st_maria_plugin *plugin;
@@ -1151,7 +1159,7 @@ static enum install_status plugin_add(MEM_ROOT *tmp_root, bool if_not_exists,
     if (!name->str &&
         (maybe_dupe= plugin_find_internal(&tmp.name, MYSQL_ANY_PLUGIN)))
     {
-      if (plugin->name != maybe_dupe->plugin->name)
+      if (plugin->name != maybe_dupe->plugin->name && !opt_silent_startup)
       {
         my_error(ER_UDF_EXISTS, MyFlags, plugin->name);
         DBUG_RETURN(INSTALL_FAIL_NOT_OK);
@@ -1188,10 +1196,11 @@ static enum install_status plugin_add(MEM_ROOT *tmp_root, bool if_not_exists,
     }
     else if (plugin_maturity_map[plugin->maturity] < SERVER_MATURITY_LEVEL)
     {
-      sql_print_warning("Plugin '%s' is of maturity level %s while the server is %s",
-        tmp.name.str,
-        plugin_maturity_names[plugin->maturity],
-        plugin_maturity_names[SERVER_MATURITY_LEVEL]);
+      if (!opt_silent_startup)
+        sql_print_warning("Plugin '%s' is of maturity level %s while the server is %s",
+                          tmp.name.str,
+                          plugin_maturity_names[plugin->maturity],
+                          plugin_maturity_names[SERVER_MATURITY_LEVEL]);
     }
 
     tmp.plugin= plugin;
@@ -1666,6 +1675,8 @@ int plugin_init(int *argc, char **argv, int flags)
       tmp.name= tmp_plugin_name;
       tmp.state= 0;
       tmp.load_option= mandatory ? PLUGIN_FORCE : PLUGIN_ON;
+      DBUG_ASSERT(!mandatory ||
+        plugin_maturity_map[plugin->maturity] >= SERVER_MATURITY_LEVEL);
 
       for (i=0; i < array_elements(override_plugin_load_policy); i++)
       {
@@ -1796,7 +1807,8 @@ int plugin_init(int *argc, char **argv, int flags)
     }
 
     /* load and init plugins from the plugin table (unless done already) */
-    if (flags & PLUGIN_INIT_SKIP_PLUGIN_TABLE)
+    if (flags & PLUGIN_INIT_SKIP_PLUGIN_TABLE ||
+        plugin_table_engine_name.length == 0)
       break;
 
     mysql_mutex_unlock(&LOCK_plugin);
@@ -1859,6 +1871,19 @@ static bool register_builtin(struct st_maria_plugin *plugin,
 }
 
 
+static bool plugin_table_is_valid(TABLE *table)
+{
+  if (table->s->fields < PLUGIN_FIELDS_COUNT ||
+      table->s->primary_key == MAX_KEY)
+  {
+    my_error(ER_CANNOT_LOAD_FROM_TABLE_V2, MYF(0),
+             table->s->db.str, table->s->table_name.str);
+    return false;
+  }
+  return true;
+}
+
+
 /*
   called only by plugin_init()
 */
@@ -1893,16 +1918,15 @@ static void plugin_load(MEM_ROOT *tmp_root)
   if (result)
   {
     DBUG_PRINT("error",("Can't open plugin table"));
-    if (!opt_help)
+    if (!opt_silent_startup)
       sql_print_error("Could not open mysql.plugin table: \"%s\". "
                       "Some plugins may be not loaded",
                       new_thd->get_stmt_da()->message());
-    else
-      sql_print_warning("Could not open mysql.plugin table: \"%s\". "
-                        "Some options may be missing from the help text",
-                        new_thd->get_stmt_da()->message());
     goto end;
   }
+
+  if (!plugin_table_is_valid(table))
+    goto end2;
 
   if (init_read_record(&read_record_info, new_thd, table, NULL, NULL, 1, 0,
                        FALSE))
@@ -1915,6 +1939,8 @@ static void plugin_load(MEM_ROOT *tmp_root)
   while (!(error= read_record_info.read_record()))
   {
     DBUG_PRINT("info", ("init plugin record"));
+    static_assert(PLUGIN_NAME == 0, "");
+    static_assert(PLUGIN_SONAME == 1, "");
     DBUG_ASSERT(new_thd == table->field[0]->get_thd());
     DBUG_ASSERT(new_thd == table->field[1]->get_thd());
     DBUG_ASSERT(!(new_thd->variables.sql_mode & MODE_PAD_CHAR_TO_FULL_LENGTH));
@@ -1964,6 +1990,7 @@ static void plugin_load(MEM_ROOT *tmp_root)
     sql_print_error(ER_DEFAULT(ER_GET_ERRNO), my_errno,
                            table->file->table_type());
   end_read_record(&read_record_info);
+end2:
   table->mark_table_for_reopen();
   close_mysql_tables(new_thd);
 end:
@@ -1980,8 +2007,10 @@ static bool plugin_load_list(MEM_ROOT *tmp_root, const char *list)
 {
   char buffer[FN_REFLEN];
   LEX_CSTRING name= {buffer, 0}, dl= {NULL, 0}, *str= &name;
+  bool got_error= 0;
   char *p= buffer;
   DBUG_ENTER("plugin_load_list");
+
   while (list)
   {
     if (p == buffer + sizeof(buffer) - 1)
@@ -1995,9 +2024,7 @@ static bool plugin_load_list(MEM_ROOT *tmp_root, const char *list)
       list= NULL; /* terminate the loop */
       /* fall through */
     case ';':
-#ifndef _WIN32
-    case ':':     /* can't use this as delimiter as it may be drive letter */
-#endif
+    case ':':
       p[-1]= 0;
       if (str == &name)  // load all plugins in named module
       {
@@ -2042,16 +2069,23 @@ static bool plugin_load_list(MEM_ROOT *tmp_root, const char *list)
       str->length++;
       continue;
     }
-  }
-  DBUG_RETURN(FALSE);
+
 error:
-  mysql_mutex_unlock(&LOCK_plugin);
-  if (name.str)
-    sql_print_error("Couldn't load plugin '%s' from '%s'.",
-                    name.str, dl.str);
-  else
-    sql_print_error("Couldn't load plugins from '%s'.", dl.str);
-  DBUG_RETURN(TRUE);
+    got_error= 1;
+    mysql_mutex_unlock(&LOCK_plugin);
+    if (!opt_silent_startup)
+    {
+      if (name.str)
+        sql_print_error("Couldn't load plugin '%s' from '%s'.",
+                        name.str, dl.str);
+      else
+        sql_print_error("Couldn't load plugins from '%s'.", dl.str);
+    }
+    name.length= dl.length= 0;
+    dl.str= NULL; name.str= p= buffer;
+    str= &name;
+  }	// Continue with next plugin
+  DBUG_RETURN(got_error);
 }
 
 
@@ -2235,9 +2269,8 @@ static bool finalize_install(THD *thd, TABLE *table, const LEX_CSTRING *name,
   DBUG_ASSERT(!table->file->row_logging);
   table->use_all_columns();
   restore_record(table, s->default_values);
-  table->field[0]->store(name->str, name->length, system_charset_info);
-  table->field[1]->store(tmp->plugin_dl->dl.str, tmp->plugin_dl->dl.length,
-                         files_charset_info);
+  table->field[PLUGIN_NAME]->store(name->str, name->length, system_charset_info);
+  table->field[PLUGIN_SONAME]->store(&tmp->plugin_dl->dl, files_charset_info);
   error= table->file->ha_write_row(table->record[0]);
   if (unlikely(error))
   {
@@ -2267,8 +2300,8 @@ bool mysql_install_plugin(THD *thd, const LEX_CSTRING *name,
   WSREP_TO_ISOLATION_BEGIN(WSREP_MYSQL_DB, NULL, NULL);
 
   /* need to open before acquiring LOCK_plugin or it will deadlock */
-  if (! (table = open_ltable(thd, &tables, TL_WRITE,
-                             MYSQL_LOCK_IGNORE_TIMEOUT)))
+  table= open_ltable(thd, &tables, TL_WRITE, MYSQL_LOCK_IGNORE_TIMEOUT);
+  if (!table || !plugin_table_is_valid(table))
     DBUG_RETURN(TRUE);
 
   if (my_load_defaults(MYSQL_CONFIG_NAME, load_default_groups, &argc, &argv, NULL))
@@ -2376,7 +2409,7 @@ static bool do_uninstall(THD *thd, TABLE *table, const LEX_CSTRING *name)
 
   uchar user_key[MAX_KEY_LENGTH];
   table->use_all_columns();
-  table->field[0]->store(name->str, name->length, system_charset_info);
+  table->field[PLUGIN_NAME]->store(name->str, name->length, system_charset_info);
   key_copy(user_key, table->record[0], table->key_info,
            table->key_info->key_length);
   if (! table->file->ha_index_read_idx_map(table->record[0], 0, user_key,
@@ -2425,18 +2458,9 @@ bool mysql_uninstall_plugin(THD *thd, const LEX_CSTRING *name,
   WSREP_TO_ISOLATION_BEGIN(WSREP_MYSQL_DB, NULL, NULL);
 
   /* need to open before acquiring LOCK_plugin or it will deadlock */
-  if (! (table= open_ltable(thd, &tables, TL_WRITE, MYSQL_LOCK_IGNORE_TIMEOUT)))
+  table= open_ltable(thd, &tables, TL_WRITE, MYSQL_LOCK_IGNORE_TIMEOUT);
+  if (!table || !plugin_table_is_valid(table))
     DBUG_RETURN(TRUE);
-
-  if (!table->key_info)
-  {
-    my_printf_error(ER_UNKNOWN_ERROR,
-                    "The table %s.%s has no primary key. "
-                    "Please check the table definition and "
-                    "create the primary key accordingly.", MYF(0),
-                    table->s->db.str, table->s->table_name.str);
-    DBUG_RETURN(TRUE);
-  }
 
   /*
     Pre-acquire audit plugins for events that may potentially occur
@@ -2950,14 +2974,15 @@ static void update_func_double(THD *thd, struct st_mysql_sys_var *var,
 ****************************************************************************/
 
 sys_var *find_sys_var(THD *thd, const char *str, size_t length,
-                      bool throw_error)
+                      bool throw_error, bool hash_already_locked)
 {
   sys_var *var;
   sys_var_pluginvar *pi;
   DBUG_ENTER("find_sys_var");
   DBUG_PRINT("enter", ("var '%.*s'", (int)length, str));
 
-  mysql_prlock_rdlock(&LOCK_system_variables_hash);
+  if (!hash_already_locked)
+    mysql_prlock_rdlock(&LOCK_system_variables_hash);
   if ((var= intern_find_sys_var(str, length)) &&
       (pi= var->cast_pluginvar()))
   {
@@ -2967,7 +2992,8 @@ sys_var *find_sys_var(THD *thd, const char *str, size_t length,
       var= NULL; /* failed to lock it, it must be uninstalling */
     mysql_mutex_unlock(&LOCK_plugin);
   }
-  mysql_prlock_unlock(&LOCK_system_variables_hash);
+  if (!hash_already_locked)
+    mysql_prlock_unlock(&LOCK_system_variables_hash);
 
   if (unlikely(!throw_error && !var))
     my_error(ER_UNKNOWN_SYSTEM_VARIABLE, MYF(0),
@@ -3844,7 +3870,7 @@ static int construct_options(MEM_ROOT *mem_root, struct st_plugin_int *tmp,
   char *comment= static_cast<char*>(alloc_root(mem_root, max_comment_len + 1));
   char *optname;
 
-  int index= 0, UNINIT_VAR(offset);
+  int UNINIT_VAR(offset);
   st_mysql_sys_var *opt, **plugin_option;
   st_bookmark *v;
 
@@ -3897,7 +3923,7 @@ static int construct_options(MEM_ROOT *mem_root, struct st_plugin_int *tmp,
   */
 
   for (plugin_option= tmp->plugin->system_vars;
-       plugin_option && *plugin_option; plugin_option++, index++)
+       plugin_option && *plugin_option; plugin_option++)
   {
     opt= *plugin_option;
 
@@ -3954,7 +3980,7 @@ static int construct_options(MEM_ROOT *mem_root, struct st_plugin_int *tmp,
   }
 
   for (plugin_option= tmp->plugin->system_vars;
-       plugin_option && *plugin_option; plugin_option++, index++)
+       plugin_option && *plugin_option; plugin_option++)
   {
     switch ((opt= *plugin_option)->flags & PLUGIN_VAR_TYPEMASK) {
     case PLUGIN_VAR_BOOL:
@@ -4046,12 +4072,13 @@ static int construct_options(MEM_ROOT *mem_root, struct st_plugin_int *tmp,
 
       if (opt->flags & PLUGIN_VAR_NOCMDOPT)
       {
-        char *val= global_system_variables.dynamic_variables_ptr + offset;
+        char **val= (char**)(global_system_variables.dynamic_variables_ptr + offset);
         if (((opt->flags & PLUGIN_VAR_TYPEMASK) == PLUGIN_VAR_STR) &&
              (opt->flags & PLUGIN_VAR_MEMALLOC))
         {
           char *def_val= *(char**)var_def_ptr(opt);
-          *(char**)val= def_val ? my_strdup(PSI_INSTRUMENT_ME, def_val, MYF(0)) : NULL;
+          my_free(*val);
+          *val= def_val ? my_strdup(PSI_INSTRUMENT_ME, def_val, MYF(0)) : NULL;
         }
         else
           memcpy(val, var_def_ptr(opt), var_storage_size(opt->flags));
@@ -4176,7 +4203,7 @@ static int test_plugin_options(MEM_ROOT *tmp_root, struct st_plugin_int *tmp,
                                int *argc, char **argv)
 {
   struct sys_var_chain chain= { NULL, NULL };
-  bool disable_plugin;
+  bool disable_plugin= false;
   enum_plugin_load_option plugin_load_option= tmp->load_option;
 
   MEM_ROOT *mem_root= alloc_root_inited(&tmp->mem_root) ?
@@ -4187,9 +4214,14 @@ static int test_plugin_options(MEM_ROOT *tmp_root, struct st_plugin_int *tmp,
   struct st_bookmark *var;
   size_t len=0, count= EXTRA_OPTIONS;
   st_ptr_backup *tmp_backup= 0;
+  const char *plugin_name= tmp->plugin->name;
+  size_t plugin_name_len= strlen(plugin_name);
   DBUG_ENTER("test_plugin_options");
   DBUG_ASSERT(tmp->plugin && tmp->name.str);
 
+  char *plugin_name_ptr= static_cast<char*>(alloc_root(mem_root, plugin_name_len + 1));
+  safe_strcpy(plugin_name_ptr, plugin_name_len + 1, plugin_name);
+  my_casedn_str_latin1(plugin_name_ptr);
   if (tmp->plugin->system_vars || (*argc > 1))
   {
     for (opt= tmp->plugin->system_vars; opt && *opt; opt++)
@@ -4225,7 +4257,7 @@ static int test_plugin_options(MEM_ROOT *tmp_root, struct st_plugin_int *tmp,
         sys_var *v;
 
         tmp_backup[tmp->nbackups++].save(&o->name);
-        if ((var= find_bookmark(tmp->name.str, o->name, o->flags)))
+        if ((var= find_bookmark(plugin_name_ptr, o->name, o->flags)))
         {
           varname= var->key + 1;
           var->loaded= TRUE;
@@ -4284,22 +4316,24 @@ static int test_plugin_options(MEM_ROOT *tmp_root, struct st_plugin_int *tmp,
     error= handle_options(argc, &argv, opts, mark_changed);
     (*argc)++; /* add back one for the program name */
 
+    /*
+     Set plugin loading policy from option value. First element in the option
+     list is always the <plugin name> option value.
+    */
+    if (!plugin_is_forced(tmp))
+    {
+      plugin_load_option= (enum_plugin_load_option) *(ulong*) opts[0].value;
+      disable_plugin= (plugin_load_option == PLUGIN_OFF);
+      tmp->load_option= plugin_load_option;
+    }
+
     if (unlikely(error))
     {
        sql_print_error("Parsing options for plugin '%s' failed. Disabling plugin",
                        tmp->name.str);
        goto err;
     }
-    /*
-     Set plugin loading policy from option value. First element in the option
-     list is always the <plugin name> option value.
-    */
-    if (!plugin_is_forced(tmp))
-      plugin_load_option= (enum_plugin_load_option) *(ulong*) opts[0].value;
   }
-
-  disable_plugin= (plugin_load_option == PLUGIN_OFF);
-  tmp->load_option= plugin_load_option;
 
   error= 1;
 
@@ -4541,8 +4575,12 @@ my_bool post_init_callback(THD *thd, void *)
     set_current_thd(thd);
     plugin_thdvar_init(thd);
 
+    // Restore proper transaction read-only context
+    thd->variables.tx_read_only= false;
     // Restore option_bits
     thd->variables.option_bits= option_bits_saved;
+    // Restore proper default isolation level for appliers
+    thd->variables.tx_isolation= ISO_READ_COMMITTED;
   }
   set_current_thd(0);
   return 0;

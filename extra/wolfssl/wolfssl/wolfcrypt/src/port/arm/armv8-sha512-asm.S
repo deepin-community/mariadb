@@ -1,12 +1,12 @@
 /* armv8-sha512-asm
  *
- * Copyright (C) 2006-2024 wolfSSL Inc.
+ * Copyright (C) 2006-2026 wolfSSL Inc.
  *
  * This file is part of wolfSSL.
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -19,19 +19,17 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1335, USA
  */
 
-#ifdef HAVE_CONFIG_H
-    #include <config.h>
-#endif /* HAVE_CONFIG_H */
-#include <wolfssl/wolfcrypt/settings.h>
+#include <wolfssl/wolfcrypt/libwolfssl_sources_asm.h>
 
 /* Generated using (from wolfssl):
  *   cd ../scripts
- *   ruby ./sha2/sha512.rb arm64 ../wolfssl/wolfcrypt/src/port/arm/armv8-sha512-asm.S
+ *   ruby ./sha2/sha512.rb arm64 \
+ *       ../wolfssl/wolfcrypt/src/port/arm/armv8-sha512-asm.S
  */
 #ifdef WOLFSSL_ARMASM
 #ifdef __aarch64__
 #ifndef WOLFSSL_ARMASM_INLINE
-#ifdef WOLFSSL_SHA512
+#if defined(WOLFSSL_SHA512) || defined(WOLFSSL_SHA384)
 #ifndef __APPLE__
 	.text
 	.type	L_SHA512_transform_neon_len_k, %object
@@ -128,9 +126,9 @@ L_SHA512_transform_neon_len_k:
 	.xword	0x6c44198c4a475817
 #ifndef __APPLE__
 	.text
-	.type	L_SHA512_transform_neon_len_ror8, %object
+	.type	L_SHA512_transform_neon_len_r8, %object
 	.section	.rodata
-	.size	L_SHA512_transform_neon_len_ror8, 16
+	.size	L_SHA512_transform_neon_len_r8, 16
 #else
 	.section	__DATA,__data
 #endif /* __APPLE__ */
@@ -139,7 +137,7 @@ L_SHA512_transform_neon_len_k:
 #else
 	.p2align	4
 #endif /* __APPLE__ */
-L_SHA512_transform_neon_len_ror8:
+L_SHA512_transform_neon_len_r8:
 	.xword	0x7060504030201, 0x80f0e0d0c0b0a09
 #ifndef __APPLE__
 .text
@@ -167,14 +165,14 @@ _Transform_Sha512_Len_neon:
 	add  x3, x3, :lo12:L_SHA512_transform_neon_len_k
 #else
 	adrp x3, L_SHA512_transform_neon_len_k@PAGE
-	add  x3, x3, :lo12:L_SHA512_transform_neon_len_k@PAGEOFF
+	add  x3, x3, L_SHA512_transform_neon_len_k@PAGEOFF
 #endif /* __APPLE__ */
 #ifndef __APPLE__
-	adrp x27, L_SHA512_transform_neon_len_ror8
-	add  x27, x27, :lo12:L_SHA512_transform_neon_len_ror8
+	adrp x27, L_SHA512_transform_neon_len_r8
+	add  x27, x27, :lo12:L_SHA512_transform_neon_len_r8
 #else
-	adrp x27, L_SHA512_transform_neon_len_ror8@PAGE
-	add  x27, x27, :lo12:L_SHA512_transform_neon_len_ror8@PAGEOFF
+	adrp x27, L_SHA512_transform_neon_len_r8@PAGE
+	add  x27, x27, L_SHA512_transform_neon_len_r8@PAGEOFF
 #endif /* __APPLE__ */
 	ld1	{v11.16b}, [x27]
 	# Load digest into working vars
@@ -186,9 +184,9 @@ _Transform_Sha512_Len_neon:
 L_sha512_len_neon_begin:
 	# Load W
 	# Copy digest to add in at end
-	ld1	{v0.2d, v1.2d, v2.2d, v3.2d}, [x1], #0x40
+	ld1	{v0.16b, v1.16b, v2.16b, v3.16b}, [x1], #0x40
 	mov	x19, x4
-	ld1	{v4.2d, v5.2d, v6.2d, v7.2d}, [x1], #0x40
+	ld1	{v4.16b, v5.16b, v6.16b, v7.16b}, [x1], #0x40
 	mov	x20, x5
 	rev64	v0.16b, v0.16b
 	mov	x21, x6
@@ -1067,14 +1065,8 @@ L_sha512_len_neon_start:
 	add	x6, x6, x21
 	add	x5, x5, x20
 	add	x4, x4, x19
-#ifndef __APPLE__
-	adrp x3, L_SHA512_transform_neon_len_k
-	add  x3, x3, :lo12:L_SHA512_transform_neon_len_k
-#else
-	adrp x3, L_SHA512_transform_neon_len_k@PAGE
-	add  x3, x3, :lo12:L_SHA512_transform_neon_len_k@PAGEOFF
-#endif /* __APPLE__ */
 	subs	w2, w2, #0x80
+	sub	x3, x3, #0x280
 	bne	L_sha512_len_neon_begin
 	stp	x4, x5, [x0]
 	stp	x6, x7, [x0, #16]
@@ -1095,9 +1087,9 @@ L_sha512_len_neon_start:
 #ifdef WOLFSSL_ARMASM_CRYPTO_SHA512
 #ifndef __APPLE__
 	.text
-	.type	L_SHA512_transform_crypto_len_k, %object
+	.type	L_SHA512_trans_crypto_len_k, %object
 	.section	.rodata
-	.size	L_SHA512_transform_crypto_len_k, 640
+	.size	L_SHA512_trans_crypto_len_k, 640
 #else
 	.section	__DATA,__data
 #endif /* __APPLE__ */
@@ -1106,7 +1098,7 @@ L_sha512_len_neon_start:
 #else
 	.p2align	3
 #endif /* __APPLE__ */
-L_SHA512_transform_crypto_len_k:
+L_SHA512_trans_crypto_len_k:
 	.xword	0x428a2f98d728ae22
 	.xword	0x7137449123ef65cd
 	.xword	0xb5c0fbcfec4d3b2f
@@ -1205,17 +1197,17 @@ _Transform_Sha512_Len_crypto:
 	stp	d10, d11, [x29, #32]
 	stp	d12, d13, [x29, #48]
 	stp	d14, d15, [x29, #64]
+#ifndef __APPLE__
+	adrp x4, L_SHA512_trans_crypto_len_k
+	add  x4, x4, :lo12:L_SHA512_trans_crypto_len_k
+#else
+	adrp x4, L_SHA512_trans_crypto_len_k@PAGE
+	add  x4, x4, L_SHA512_trans_crypto_len_k@PAGEOFF
+#endif /* __APPLE__ */
 #ifdef __APPLE__
 .arch_extension sha3
 #endif /* __APPLE__ */
-#ifndef __APPLE__
-	adrp x4, L_SHA512_transform_crypto_len_k
-	add  x4, x4, :lo12:L_SHA512_transform_crypto_len_k
-#else
-	adrp x4, L_SHA512_transform_crypto_len_k@PAGE
-	add  x4, x4, :lo12:L_SHA512_transform_crypto_len_k@PAGEOFF
-#endif /* __APPLE__ */
-	# Load first 16 64-bit words of K permanently
+	# Load K into vector registers
 	ld1	{v8.2d, v9.2d, v10.2d, v11.2d}, [x4], #0x40
 	ld1	{v12.2d, v13.2d, v14.2d, v15.2d}, [x4], #0x40
 	# Load digest into working vars
@@ -1224,8 +1216,8 @@ _Transform_Sha512_Len_crypto:
 L_sha512_len_crypto_begin:
 	mov	x3, x4
 	# Load W
-	ld1	{v0.2d, v1.2d, v2.2d, v3.2d}, [x1], #0x40
-	ld1	{v4.2d, v5.2d, v6.2d, v7.2d}, [x1], #0x40
+	ld1	{v0.16b, v1.16b, v2.16b, v3.16b}, [x1], #0x40
+	ld1	{v4.16b, v5.16b, v6.16b, v7.16b}, [x1], #0x40
 	rev64	v0.16b, v0.16b
 	rev64	v1.16b, v1.16b
 	rev64	v2.16b, v2.16b
@@ -1730,7 +1722,7 @@ L_sha512_len_crypto_begin:
 	.size	Transform_Sha512_Len_crypto,.-Transform_Sha512_Len_crypto
 #endif /* __APPLE__ */
 #endif /* WOLFSSL_ARMASM_CRYPTO_SHA512 */
-#endif /* WOLFSSL_SHA512 */
+#endif /* WOLFSSL_SHA512 || WOLFSSL_SHA384 */
 #endif /* __aarch64__ */
 #endif /* WOLFSSL_ARMASM */
 

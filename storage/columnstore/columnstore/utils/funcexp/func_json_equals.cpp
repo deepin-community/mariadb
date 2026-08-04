@@ -16,7 +16,7 @@ using namespace funcexp::helpers;
 namespace funcexp
 {
 CalpontSystemCatalog::ColType Func_json_equals::operationType(FunctionParm& fp,
-                                                              CalpontSystemCatalog::ColType& resultType)
+                                                              CalpontSystemCatalog::ColType& /*resultType*/)
 {
   return fp[0]->data()->resultType();
 }
@@ -25,7 +25,7 @@ CalpontSystemCatalog::ColType Func_json_equals::operationType(FunctionParm& fp,
  * getBoolVal API definition
  */
 bool Func_json_equals::getBoolVal(Row& row, FunctionParm& fp, bool& isNull,
-                                  CalpontSystemCatalog::ColType& type)
+                                  CalpontSystemCatalog::ColType& /*type*/)
 {
   // auto release the DYNAMIC_STRING
   using DynamicString = unique_ptr<DYNAMIC_STRING, decltype(&dynstr_free)>;
@@ -54,15 +54,24 @@ bool Func_json_equals::getBoolVal(Row& row, FunctionParm& fp, bool& isNull,
 
   const string_view js1 = js1_ns.unsafeStringRef();
   const string_view js2 = js2_ns.unsafeStringRef();
-  
+
   bool result = false;
+
+#if MYSQL_VERSION_ID >= 120200
+  if (json_normalize(str1.get(), js1.data(), js1.size(), getCharset(fp[0]), NULL, &jsEg, &array))
+#else
   if (json_normalize(str1.get(), js1.data(), js1.size(), getCharset(fp[0])))
+#endif
   {
     isNull = true;
     return result;
   }
 
+#if MYSQL_VERSION_ID >= 120200
+  if (json_normalize(str2.get(), js2.data(), js2.size(), getCharset(fp[1]), NULL, &jsEg, &array))
+#else
   if (json_normalize(str2.get(), js2.data(), js2.size(), getCharset(fp[1])))
+#endif
   {
     isNull = true;
     return result;

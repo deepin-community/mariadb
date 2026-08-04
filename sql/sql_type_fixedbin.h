@@ -296,15 +296,18 @@ public:
       str->append(tmp);
       str->append('\'');
     }
-    Item *do_get_copy(THD *thd) const override
-    { return get_item_copy<Item_literal_fbt>(thd, this); }
-    Item *do_build_clone(THD *thd) const override { return get_copy(thd); }
 
     // Non-overriding methods
     void set_value(const Fbt &value)
     {
       m_value= value;
     }
+
+  protected:
+    Item *shallow_copy(THD *thd) const override
+    { return get_item_copy<Item_literal_fbt>(thd, this); }
+    Item *deep_copy(THD *thd) const override
+    { return shallow_copy_with_checks(thd); }
   };
 
   class Field_fbt: public Field
@@ -876,9 +879,12 @@ public:
     {
       return Item::save_in_field(field, no_conversions);
     }
-    Item *do_get_copy(THD *thd) const override
+
+  protected:
+    Item *shallow_copy(THD *thd) const override
     { return get_item_copy<Item_copy_fbt>(thd, this); }
-    Item *do_build_clone(THD *thd) const override { return get_copy(thd); }
+    Item *deep_copy(THD *thd) const override
+    { return shallow_copy_with_checks(thd); }
   };
 
   class Item_char_typecast_func_handler_fbt_to_binary:
@@ -949,7 +955,7 @@ public:
 
     Item_func::Functype functype() const override
     { return Item_func::CHAR_TYPECAST_FUNC; }
-    bool eq(const Item *item, bool binary_cmp) const override
+    bool eq(const Item *item, const Item::Eq_config &config) const override
     {
       if (this == item)
         return true;
@@ -959,7 +965,7 @@ public:
       if (Item_fbt_func::type_handler() != item->type_handler())
         return false;
       Item_typecast_fbt *cast= (Item_typecast_fbt*) item;
-      return Item_fbt_func::args[0]->eq(cast->args[0], binary_cmp);
+      return Item_fbt_func::args[0]->eq(cast->args[0], config);
     }
     LEX_CSTRING func_name_cstring() const override
     {
@@ -990,7 +996,9 @@ public:
       Fbt_null tmp(Item_fbt_func::args[0]);
       return Item_fbt_func::null_value= tmp.is_null() || tmp.to_native(to);
     }
-    Item *do_get_copy(THD *thd) const override
+
+  protected:
+    Item *shallow_copy(THD *thd) const override
     { return get_item_copy<Item_typecast_fbt>(thd, this); }
   };
 
@@ -1000,9 +1008,6 @@ public:
   public:
     Item_cache_fbt(THD *thd)
      :Item_cache(thd, singleton()) { }
-    Item *do_get_copy(THD *thd) const override
-    { return get_item_copy<Item_cache_fbt>(thd, this); }
-    Item *do_build_clone(THD *thd) const override { return get_copy(thd); }
     bool cache_value() override
     {
       if (!example)
@@ -1066,6 +1071,12 @@ public:
         return true;
       return to->copy(m_value.ptr(), m_value.length());
     }
+
+  protected:
+    Item *shallow_copy(THD *thd) const override
+    { return get_item_copy<Item_cache_fbt>(thd, this); }
+    Item *deep_copy(THD *thd) const override
+    { return shallow_copy_with_checks(thd); }
   };
 
   /* =[ methods ]=============================================== */
@@ -1599,17 +1610,40 @@ public:
       - either by the most generic way in Item_func::fix_fields()
       - or by Item_func_xxx::fix_length_and_dec() before the call of
         Item_hybrid_func_fix_attributes()
-      IFNULL() is special. It does not need to test args[0].
+      IFNULL and COALESCE are special-
+      If the first non-null arg can be safely converted to result type,
+      the result is guaranteed to be NOT NULL
     */
-    uint first= dynamic_cast<Item_func_ifnull*>(attr) ? 1 : 0;
-    for (uint i= first; i < nitems; i++)
+    bool not_null_on_conversion= false;
+    if (dynamic_cast<Item_func_ifnull*>(attr) ||
+        dynamic_cast<Item_func_coalesce*>(attr))
     {
-      if (Fbt::fix_fields_maybe_null_on_conversion_to_fbt(items[i]))
+      for (uint i= 0; i< nitems; i++)
       {
-        attr->set_type_maybe_null(true);
-        break;
+        if (!items[i]->maybe_null() &&
+            !Fbt::fix_fields_maybe_null_on_conversion_to_fbt(items[i]))
+        {
+          not_null_on_conversion= true;
+          break;
+        }
       }
     }
+    else
+    {
+      not_null_on_conversion= true;
+      for (uint i= 0; i < nitems; i++)
+      {
+        if (Fbt::fix_fields_maybe_null_on_conversion_to_fbt(items[i]))
+        {
+          not_null_on_conversion= false;
+          break;
+        }
+      }
+    }
+    if (not_null_on_conversion)
+      attr->set_type_maybe_null(false);
+    else
+      attr->set_type_maybe_null(true);
     return false;
   }
   bool Item_func_min_max_fix_attributes(THD *thd, Item_func_min_max *func,

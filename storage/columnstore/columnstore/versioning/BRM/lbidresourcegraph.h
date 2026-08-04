@@ -28,7 +28,7 @@
 
 #include <map>
 #include <set>
-#include <tr1/unordered_set>
+#include <unordered.h>
 #include <boost/thread.hpp>
 
 #include "brmtypes.h"
@@ -58,8 +58,8 @@ class LBIDResourceGraph
  private:
   uint64_t color;
 
-  LBIDResourceGraph(const LBIDResourceGraph&);
-  LBIDResourceGraph& operator=(const LBIDResourceGraph&);
+  LBIDResourceGraph(const LBIDResourceGraph&) = delete;
+  LBIDResourceGraph& operator=(const LBIDResourceGraph&) = delete;
 
   void connectResources(LBID_t start, LBID_t end, TransactionNode* txnNode);
   bool checkDeadlock(TransactionNode&);

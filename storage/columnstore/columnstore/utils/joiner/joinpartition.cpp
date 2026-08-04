@@ -119,7 +119,7 @@ JoinPartition::JoinPartition(const RowGroup& lRG, const RowGroup& sRG, const vec
 }
 
 /* Ctor used by JoinPartition on expansion, creates JP's in filemode */
-JoinPartition::JoinPartition(const JoinPartition& jp, bool splitMode, uint32_t currentPartitionTreeDepth)
+JoinPartition::JoinPartition(const JoinPartition& jp, bool /*splitMode*/, uint32_t currentPartitionTreeDepth)
  : smallRG(jp.smallRG)
  , largeRG(jp.largeRG)
  , smallKeyCols(jp.smallKeyCols)
@@ -327,6 +327,8 @@ bool JoinPartition::canConvertToSplitMode()
   RGData rgData;
   uint64_t totalRowCount = 0;
   std::unordered_map<uint32_t, uint32_t> rowDist;
+  // Reserve space for hash distribution (one entry per bucket)
+  rowDist.reserve(bucketCount);
 
   nextSmallOffset = 0;
   while (1)
@@ -821,7 +823,7 @@ uint64_t JoinPartition::writeByteStream(int which, ByteStream& bs)
     {
       fs.close();
       ostringstream os;
-      os << "Disk join could not write file " << filename << ": " << strerror(saveErrno) << endl;
+      os << "Disk join could not write to configured path SystemConfig.SystemTempFileDir in Columnstore.xml " << filename << ": " << strerror(saveErrno) << endl;
       throw IDBExcept(os.str().c_str(), ERR_DBJ_FILE_IO_ERROR);
     }
 
@@ -845,7 +847,7 @@ uint64_t JoinPartition::writeByteStream(int which, ByteStream& bs)
     {
       fs.close();
       ostringstream os;
-      os << "Disk join could not write file " << filename << ": " << strerror(saveErrno) << endl;
+      os << "Disk join could not write to configured path SystemConfig.SystemTempFileDir in Columnstore.xml " << filename << ": " << strerror(saveErrno) << endl;
       throw IDBExcept(os.str().c_str(), ERR_DBJ_FILE_IO_ERROR);
     }
 

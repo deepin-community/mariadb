@@ -94,6 +94,9 @@ public:
   /* For ALTER ONLINE TABLE */
   bool check_if_incompatible_data(HA_CREATE_INFO *create_info,
                                   uint table_changes) override;
+  enum_alter_inplace_result
+  check_if_supported_inplace_alter(TABLE *altered_table,
+                                   Alter_inplace_info *ai) override;
   void write_lock() { write_locked= 1;}
   void unlock() { write_locked= 0; }
   bool is_locked() { return write_locked; }
@@ -154,8 +157,8 @@ public:
   { return file->check_and_repair(thd); }
   bool is_crashed() const override
   { return file->is_crashed(); }
-  void column_bitmaps_signal() override
-  { return file->column_bitmaps_signal(); }
+  void column_bitmaps_signal(bool mark_for_update) override
+  { return file->column_bitmaps_signal(mark_for_update); }
 
   /* New methods */
   void register_original_handler(handler *file_arg)

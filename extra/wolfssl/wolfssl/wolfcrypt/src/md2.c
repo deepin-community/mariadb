@@ -1,12 +1,12 @@
 /* md2.c
  *
- * Copyright (C) 2006-2024 wolfSSL Inc.
+ * Copyright (C) 2006-2026 wolfSSL Inc.
  *
  * This file is part of wolfSSL.
  *
  * wolfSSL is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
+ * the Free Software Foundation; either version 3 of the License, or
  * (at your option) any later version.
  *
  * wolfSSL is distributed in the hope that it will be useful,
@@ -19,18 +19,11 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1335, USA
  */
 
-
-
-#ifdef HAVE_CONFIG_H
-    #include <config.h>
-#endif
-
-#include <wolfssl/wolfcrypt/settings.h>
+#include <wolfssl/wolfcrypt/libwolfssl_sources.h>
 
 #ifdef WOLFSSL_MD2
 
 #include <wolfssl/wolfcrypt/md2.h>
-#include <wolfssl/wolfcrypt/error-crypt.h>
 
 #ifdef NO_INLINE
     #include <wolfssl/wolfcrypt/misc.h>
@@ -42,6 +35,9 @@
 
 void wc_InitMd2(wc_Md2* md2)
 {
+    if (md2 == NULL)
+        return;
+
     XMEMSET(md2->X, 0, WC_MD2_X_SIZE);
     XMEMSET(md2->C, 0, WC_MD2_BLOCK_SIZE);
     XMEMSET(md2->buffer, 0, WC_MD2_BLOCK_SIZE);
@@ -72,6 +68,9 @@ void wc_Md2Update(wc_Md2* md2, const byte* data, word32 len)
         166, 119, 114, 248, 235, 117, 75, 10, 49, 68, 80, 180, 143, 237,
         31, 26, 219, 153, 141, 51, 159, 17, 131, 20
     };
+
+    if (md2 == NULL || (data == NULL && len != 0))
+        return;
 
     while (len) {
         word32 L = (WC_MD2_PAD_SIZE - md2->count) < len ?
@@ -117,9 +116,13 @@ void wc_Md2Update(wc_Md2* md2, const byte* data, word32 len)
 void wc_Md2Final(wc_Md2* md2, byte* hash)
 {
     byte   padding[WC_MD2_BLOCK_SIZE];
-    word32 padLen = WC_MD2_PAD_SIZE - md2->count;
+    word32 padLen;
     word32 i;
 
+    if (md2 == NULL || hash == NULL)
+        return;
+
+    padLen = WC_MD2_PAD_SIZE - md2->count;
     for (i = 0; i < padLen; i++)
         padding[i] = (byte)padLen;
 
@@ -134,25 +137,16 @@ void wc_Md2Final(wc_Md2* md2, byte* hash)
 
 int wc_Md2Hash(const byte* data, word32 len, byte* hash)
 {
-#ifdef WOLFSSL_SMALL_STACK
-    wc_Md2* md2;
-#else
-    wc_Md2 md2[1];
-#endif
+    WC_DECLARE_VAR(md2, wc_Md2, 1, 0);
 
-#ifdef WOLFSSL_SMALL_STACK
-    md2 = (wc_Md2*)XMALLOC(sizeof(wc_Md2), NULL, DYNAMIC_TYPE_TMP_BUFFER);
-    if (md2 == NULL)
-        return MEMORY_E;
-#endif
+    WC_ALLOC_VAR_EX(md2, wc_Md2, 1, NULL, DYNAMIC_TYPE_TMP_BUFFER,
+        return MEMORY_E);
 
     wc_InitMd2(md2);
     wc_Md2Update(md2, data, len);
     wc_Md2Final(md2, hash);
 
-#ifdef WOLFSSL_SMALL_STACK
-    XFREE(md2, NULL, DYNAMIC_TYPE_TMP_BUFFER);
-#endif
+    WC_FREE_VAR_EX(md2, NULL, DYNAMIC_TYPE_TMP_BUFFER);
 
     return 0;
 }

@@ -80,7 +80,7 @@
 #define strncasecmp _strnicmp
 #endif
 
-#define ASYNC_CONTEXT_DEFAULT_STACK_SIZE (4096*15)
+#define ASYNC_CONTEXT_DEFAULT_STACK_SIZE (256*1024)
 #define MA_RPL_VERSION_HACK "5.5.5-"
 
 #define CHARSET_NAME_LEN 64
@@ -165,6 +165,18 @@ my_bool ma_check_buffer_boundaries(MYSQL *mysql, uchar *current_pos,
   if ( (packet_size < (ulong)(current_pos - mysql->net.read_pos)) ||
        ((size_t)(packet_size - (current_pos - mysql->net.read_pos)) < required))
     return 1;
+  return 0;
+}
+
+my_bool ma_is_ip_address(const char *s)
+{
+  struct in_addr  v4;
+  struct in6_addr v6;
+
+  if (inet_pton(AF_INET, s, &v4) == 1 ||
+      inet_pton(AF_INET6, s, &v6) == 1)
+    return 1;
+
   return 0;
 }
 
@@ -273,6 +285,11 @@ restart:
         ma_strmake(net->last_error,(char*) pos,
                 min(len,sizeof(net->last_error)-1));
       }
+      /* MDEV-35935: if server sends error packet without error, we have to
+         set error manually */
+      if (!net->last_errno) {
+        my_set_error(mysql, CR_ERR_MISSING_ERROR_INFO, SQLSTATE_UNKNOWN, 0);
+      }
     }
     else
     {
@@ -319,7 +336,7 @@ static int cli_report_progress(MYSQL *mysql, uchar *packet, uint length)
   return 0;
 }
 
-/* Get the length of next field. Change parameter to point at fieldstart */
+/* Get the length of next field. Change parameter to point at field start */
 ulong
 net_field_length(uchar **packet)
 {
@@ -401,7 +418,7 @@ mthd_my_send_cmd(MYSQL *mysql,enum enum_server_command command, const char *arg,
 
   /* CONC-589: If reconnect option was specified, we have to check if the connection
                (socket) is still available */
-  if (command != COM_QUIT && mysql->options.reconnect && ma_pvio_is_alive(mysql->net.pvio))
+  if (command != COM_QUIT && mysql->options.reconnect && !ma_pvio_is_alive(mysql->net.pvio))
   {
     ma_pvio_close(mysql->net.pvio);
     mysql->net.pvio= NULL;
@@ -514,13 +531,6 @@ int ma_multi_command(MYSQL *mysql, enum enum_multi_status status)
     return 0;
   case COM_MULTI_END:
   {
-    size_t len= net->write_pos - net->buff - NET_HEADER_SIZE;
-
-    if (len < NET_HEADER_SIZE) /* don't send empty request */
-    {
-      ma_net_clear(net);
-      return 1;
-    }
     net->extension->multi_status= COM_MULTI_OFF;
     return ma_net_flush(net);
   }
@@ -799,64 +809,78 @@ static void options_add_initcommand(struct st_mysql_options *options,
   if (ma_insert_dynamic(options->init_command, (gptr)&insert))
     free(insert);
 }
+
 my_bool _mariadb_set_conf_option(MYSQL *mysql, const char *config_option, const char *config_value)
 {
-  if (config_option)
-  {
-    int i;
-    char *c;
-    
-    /* CONC-395: replace underscore "_" by dash "-" */
-    while ((c= strchr(config_option, '_')))
-      *c= '-';
-
-    for (i=0; mariadb_defaults[i].conf_key; i++)
+    if (config_option)
     {
-      if (!strcmp(mariadb_defaults[i].conf_key, config_option))
-      {
-        my_bool val_bool;
-        int     val_int;
-        size_t  val_sizet;
-        int rc;
-        void *option_val= NULL;
-        switch (mariadb_defaults[i].type) {
-        case MARIADB_OPTION_FUNC:
-          return mariadb_defaults[i].u.option_func(mysql, config_option, config_value, -1);
-          break;
-        case MARIADB_OPTION_BOOL:
-          val_bool= 0;
-          if (config_value)
-            val_bool= atoi(config_value);
-          option_val= &val_bool;
-          break;
-        case MARIADB_OPTION_INT:
-          val_int= 0;
-          if (config_value)
-            val_int= atoi(config_value);
-          option_val= &val_int;
-          break;
-        case MARIADB_OPTION_SIZET:
-          val_sizet= 0;
-          if (config_value)
-            val_sizet= strtol(config_value, NULL, 10);
-          option_val= &val_sizet;
-          break;
-        case MARIADB_OPTION_STR:
-          if (config_value && !config_value[0])
-            option_val= NULL;
-          else
-            option_val= (void*)config_value;
-          break;
-        case MARIADB_OPTION_NONE:
-          break;
+        int i;
+        char *c;
+        char *mutable_option = strdup(config_option);
+
+        if (!mutable_option)
+            return 1;
+
+        /* CONC-395: replace underscore "_" by dash "-" */
+        while ((c = strchr(mutable_option, '_')))
+            *c = '-';
+
+        for (i = 0; mariadb_defaults[i].conf_key; i++)
+        {
+            if (!strcmp(mariadb_defaults[i].conf_key, mutable_option))
+            {
+                my_bool val_bool;
+                int val_int;
+                size_t val_sizet;
+                int rc;
+                void *option_val = NULL;
+
+                switch (mariadb_defaults[i].type) {
+                case MARIADB_OPTION_FUNC:
+                {
+                    int ret= mariadb_defaults[i].u.option_func(mysql, mutable_option, config_value, -1);
+                    free(mutable_option);
+                    return ret;
+                }
+                case MARIADB_OPTION_BOOL:
+                    val_bool = 0;
+                    if (config_value)
+                        val_bool = atoi(config_value);
+                    option_val = &val_bool;
+                    break;
+                case MARIADB_OPTION_INT:
+                    val_int = 0;
+                    if (config_value)
+                        val_int = atoi(config_value);
+                    option_val = &val_int;
+                    break;
+                case MARIADB_OPTION_SIZET:
+                    val_sizet = 0;
+                    if (config_value)
+                        val_sizet = strtol(config_value, NULL, 10);
+                    option_val = &val_sizet;
+                    break;
+                case MARIADB_OPTION_STR:
+                    if (config_value && !config_value[0])
+                        option_val = NULL;
+                    else
+                        option_val = (void*)config_value;
+                    break;
+                case MARIADB_OPTION_NONE:
+                    break;
+                }
+
+                rc = mysql_optionsv(mysql, mariadb_defaults[i].u.option, option_val);
+                free(mutable_option);
+                return test(rc);
+            }
         }
-        rc= mysql_optionsv(mysql, mariadb_defaults[i].u.option, option_val);
-        return(test(rc));
-      }
+
+        free(mutable_option);
     }
-  }
-  /* unknown key */
-  return 1;
+
+    /* unknown key */
+    return 1;
 }
 
 /**
@@ -881,6 +905,11 @@ static int parse_connection_string(MYSQL *mysql, const char *unused __attribute_
 
   /* don't modify original dsn */
   conn_save= (char *)malloc(len + 1);
+  if (!conn_save)
+  {
+    SET_CLIENT_ERROR(mysql, CR_OUT_OF_MEMORY, SQLSTATE_UNKNOWN, 0);
+    return 1;
+  }
   memcpy(conn_save, conn_str, len);
   conn_save[len]= 0;
 
@@ -941,7 +970,6 @@ static int parse_connection_string(MYSQL *mysql, const char *unused __attribute_
         if (pos <= end)
           val= pos;
         continue;
-        break;
       case ';':
         if (in_curly_brace)
         {
@@ -955,7 +983,6 @@ static int parse_connection_string(MYSQL *mysql, const char *unused __attribute_
           _mariadb_set_conf_option(mysql, key, val);
         key= val= NULL;
         continue;
-        break;
     }
     if (!key && *pos)
       key= pos;
@@ -1369,7 +1396,11 @@ mysql_init(MYSQL *mysql)
   return mysql;
 error:
   if (mysql->free_me)
+  {
+    if (mysql->net.extension)
+      free(mysql->net.extension);
     free(mysql);
+  }
   return 0;
 }
 
@@ -1491,7 +1522,7 @@ mysql_real_connect(MYSQL *mysql, const char *host, const char *user,
 		   const char *passwd, const char *db,
 		   uint port, const char *unix_socket,unsigned long client_flag)
 {
-  char *end= NULL;
+  const char *end= NULL;
   char *connection_handler= (mysql->options.extension) ?
                             mysql->options.extension->connection_handler : 0;
 
@@ -1563,42 +1594,8 @@ mysql_real_connect(MYSQL *mysql, const char *host, const char *user,
       return my;
     }
   }
-#ifndef HAVE_SCHANNEL
   return mysql->methods->db_connect(mysql, host, user, passwd,
                                     db, port, unix_socket, client_flag);
-#else
-/* 
-   With older windows versions (prior Win 10) TLS connections periodically
-   fail with SEC_E_INVALID_TOKEN, SEC_E_BUFFER_TOO_SMALL or SEC_E_MESSAGE_ALTERED
-   error (see MDEV-13492). If the connect attempt returns on of these error codes
-   in mysql->net.extended_errno we will try to connect again (max. 3 times)
-*/
-#define MAX_SCHANNEL_CONNECT_ATTEMPTS 3
-  {
-    int ssl_retry= (mysql->options.use_ssl) ? MAX_SCHANNEL_CONNECT_ATTEMPTS : 1;
-	MYSQL *my= NULL;
-    while (ssl_retry)
-    {
-      if ((my= mysql->methods->db_connect(mysql, host, user, passwd,
-                                    db, port, unix_socket, client_flag | CLIENT_REMEMBER_OPTIONS)))
-        return my;
-
-      switch (mysql->net.extension->extended_errno) {
-        case SEC_E_INVALID_TOKEN:
-        case SEC_E_BUFFER_TOO_SMALL:
-        case SEC_E_MESSAGE_ALTERED:
-          ssl_retry--;
-          break;
-        default:
-          ssl_retry= 0;
-          break;
-      }
-    }
-    if (!my && !(client_flag & CLIENT_REMEMBER_OPTIONS))
-      mysql_close_options(mysql);
-    return my;
-  }
-#endif
 }
 
 struct st_host {
@@ -1828,17 +1825,6 @@ restart:
     goto error;
   }
 
-  if (mysql->options.extension && mysql->options.extension->proxy_header)
-  {
-    char *hdr = mysql->options.extension->proxy_header;
-    size_t len = mysql->options.extension->proxy_header_len;
-    if (ma_pvio_write(pvio, (unsigned char *)hdr, len) <= 0)
-    {
-      ma_pvio_close(pvio);
-      goto error;
-    }
-  }
-
   if (ma_net_init(net, pvio))
   {
     ma_pvio_close(pvio);
@@ -1967,7 +1953,7 @@ restart:
     mysql->server_capabilities|= (unsigned int)(uint2korr(end + 5)) << 16;
     pkt_scramble_len= uint1korr(end + 7);
 
-    /* check if MariaD2B specific capabilities are available */
+    /* check if MariaDB-specific capabilities are available */
     if (mariadb_connection(mysql) && !(mysql->server_capabilities & CLIENT_MYSQL))
     {
       mysql->extension->mariadb_server_capabilities= (ulonglong) uint4korr(end + 14);
@@ -2158,7 +2144,14 @@ my_bool STDCALL mariadb_reconnect(MYSQL *mysql)
     return(1);
   }
 
-  mysql_init(&tmp_mysql);
+  if (!mysql_init(&tmp_mysql))
+  {
+    /* extensions may have failed to allocate */
+    SET_CLIENT_ERROR(mysql, CR_OUT_OF_MEMORY, SQLSTATE_UNKNOWN, 0);
+    tmp_mysql.free_me= 0;
+    mysql_close(&tmp_mysql);
+    return(1);
+  }
   tmp_mysql.free_me= 0;
   tmp_mysql.options=mysql->options;
   if (mysql->extension->conn_hdlr)
@@ -3048,7 +3041,7 @@ mysql_store_result(MYSQL *mysql)
 
 
 /**************************************************************************
-** Alloc struct for use with unbuffered reads. Data is fetched by domand
+** Alloc struct for use with unbuffered reads. Data is fetched by demand
 ** when calling to mysql_fetch_row.
 ** mysql_data_seek is a noop.
 **
@@ -4623,6 +4616,7 @@ my_bool mariadb_get_infov(MYSQL *mysql, enum mariadb_value value, void *arg, ...
       size= va_arg(ap, unsigned int);
       if (!ma_pvio_tls_get_peer_cert_info(mysql->net.pvio->ctls, size))
         *((MARIADB_X509_INFO **)arg)= (MARIADB_X509_INFO *)&mysql->net.pvio->ctls->cert_info;
+      va_end(ap);
       return 0;
     }
     *((MARIADB_X509_INFO **)arg)= NULL;

@@ -1005,7 +1005,7 @@ bool MDL_context::fix_pins()
 
   @param  mdl_namespace  Id of namespace of object to be locked
   @param  db             Name of database to which the object belongs
-  @param  name           Name of of the object
+  @param  name           Name of the object
   @param  mdl_type       The MDL lock type for the request.
 */
 
@@ -2412,6 +2412,8 @@ MDL_context::acquire_lock(MDL_request *mdl_request, double lock_wait_timeout)
                       (ulonglong)(abort_blocking_timeout * 1000000000ULL));
     abort_blocking_enabled= true;
   }
+  DEBUG_SYNC(get_thd(), "mdl_after_find_deadlock");
+
   set_timespec_nsec(abs_timeout,
                     (ulonglong)(lock_wait_timeout * 1000000000ULL));
   wait_status= MDL_wait::EMPTY;

@@ -85,6 +85,12 @@ extern size_t sql_functions_length;
 
 extern Native_func_registry_array native_func_registry_array;
 
+/*
+  This is needed for gcc 15.1.1 as it also count static structures in
+  the limits
+*/
+PRAGMA_DISABLE_CHECK_STACK_FRAME;
+
 enum enum_i_s_events_fields
 {
   ISE_EVENT_CATALOG= 0,
@@ -1475,7 +1481,14 @@ bool mysqld_show_create_db(THD *thd, LEX_CSTRING *dbname,
       DBUG_RETURN(TRUE);
     }
 
-    load_db_opt_by_name(thd, dbname->str, &create);
+    if (load_db_opt_by_name(thd, dbname->str, &create) < 0)
+    {
+      push_warning_printf(thd, Sql_condition::WARN_LEVEL_NOTE,
+                          ER_UNKNOWN_ERROR,
+                          "Database '%.192s' does not have a db.opt file. "
+                          "You can create one with ALTER DATABASE if needed",
+                          dbname->str);
+    }
   }
 
   mysqld_show_create_db_get_fields(thd, &field_list);
@@ -2579,7 +2592,7 @@ int show_create_table_ex(THD *thd, TABLE_LIST *table_list, const char *force_db,
     {
       Virtual_column_info *check= table->check_constraints[i];
       // period constraint is implicit
-      if (share->period.constr_name.streq(check->name))
+      if (share->period.constr_name.streq_safe(check->name))
         continue;
 
       str.set_buffer_if_not_allocated(&my_charset_utf8mb4_general_ci);
@@ -2899,6 +2912,39 @@ static const char *thread_state_info(THD *tmp)
 }
 
 
+/*
+  Check if user can see a THD in "show processlist" or in I_S.processlist.
+
+  Non-privileged users can see own foreground THDs and also event worker
+  threads that run in user's security context.
+
+  Privileged users can see all THDs.
+
+  @param user - user name or NULL for privileged users.
+  @param thd  - THD
+
+  @retval true  - THD visible in processlist
+  @retval false - THD not visible in processlist
+*/
+static bool thd_visible_in_processlist(const char *user, THD *thd)
+{
+  if (!thd->vio_ok() && !thd->system_thread)
+    return false; // "something bad happened" thread, don't show it
+
+  if (!user)
+    return true; // privileged user can see all threads
+
+  const char *thd_user= thd->security_ctx->user;
+  if (!thd_user)
+    return false; // dunno if this ever happens, safety first
+
+  bool user_or_event_worker_thread=
+       !thd->system_thread ||  thd->system_thread & SYSTEM_THREAD_EVENT_WORKER;
+
+  return user_or_event_worker_thread && !strcmp(thd_user, user);
+}
+
+
 struct list_callback_arg
 {
   list_callback_arg(const char *u, THD *t, ulong m):
@@ -2915,15 +2961,15 @@ static my_bool list_callback(THD *tmp, list_callback_arg *arg)
 
   Security_context *tmp_sctx= tmp->security_ctx;
   bool got_thd_data;
-  if ((tmp->vio_ok() || tmp->system_thread) &&
-      (!arg->user || (!tmp->system_thread &&
-                      tmp_sctx->user && !strcmp(tmp_sctx->user, arg->user))))
+  if (thd_visible_in_processlist(arg->user, tmp))
   {
     thread_info *thd_info= new (arg->thd->mem_root) thread_info;
 
     thd_info->thread_id=tmp->thread_id;
     thd_info->os_thread_id=tmp->os_thread_id;
-    thd_info->user= arg->thd->strdup(tmp_sctx->user && tmp_sctx->user != slave_user ?
+    thd_info->user= arg->thd->strdup(tmp_sctx->user &&
+                                     (tmp_sctx->user != slave_user &&
+                                      tmp_sctx->user != wsrep_user) ?
                                        tmp_sctx->user :
                                        (tmp->system_thread ?
                                          "system user" : "unauthenticated user"));
@@ -3059,25 +3105,27 @@ void mysqld_list_processes(THD *thd,const char *user, bool verbose)
 
   while (thread_info *thd_info= arg.thread_infos.get())
   {
+    const char *str;
+    ulonglong start_time;
+    CSET_STRING query;
+
     protocol->prepare_for_resend();
     protocol->store(thd_info->thread_id);
     protocol->store(thd_info->user, strlen(thd_info->user), system_charset_info);
     protocol->store(thd_info->host, strlen(thd_info->host), system_charset_info);
     protocol->store_string_or_null(thd_info->db, system_charset_info);
-    if (thd_info->proc_info)
-      protocol->store(thd_info->proc_info, strlen(thd_info->proc_info),
-                      system_charset_info);
+    if ((str= thd_info->proc_info))
+      protocol->store(str, strlen(str), system_charset_info);
     else
       protocol->store(&command_name[thd_info->command], system_charset_info);
-    if (thd_info->start_time && now > thd_info->start_time)
-      protocol->store_long((now - thd_info->start_time) / HRTIME_RESOLUTION);
+    if ((start_time= thd_info->start_time) && now > start_time)
+      protocol->store_long((now - start_time) / HRTIME_RESOLUTION);
     else
       protocol->store_null();
     protocol->store_string_or_null(thd_info->state_info, system_charset_info);
-    if (thd_info->query_string.length())
-      protocol->store(thd_info->query_string.str(),
-                      thd_info->query_string.length(),
-                      thd_info->query_string.charset());
+    query= thd_info->query_string;
+    if (query.length() && query.str())
+      protocol->store(query.str(), query.length(), query.charset());
     else
       protocol->store_null();
     if (!(thd->variables.old_behavior & OLD_MODE_NO_PROGRESS_INFO))
@@ -3420,17 +3468,16 @@ static my_bool processlist_callback(THD *tmp, processlist_callback_arg *arg)
           arg->thd->security_ctx->master_access & PRIV_STMT_SHOW_PROCESSLIST ?
           NullS : arg->thd->security_ctx->priv_user;
 
-  if ((!tmp->vio_ok() && !tmp->system_thread) ||
-      (user && (tmp->system_thread || !tmp_sctx->user ||
-                strcmp(tmp_sctx->user, user))))
+  if (!thd_visible_in_processlist(user, tmp))
     return 0;
 
   restore_record(arg->table, s->default_values);
   /* ID */
   arg->table->field[0]->store((longlong) tmp->thread_id, TRUE);
   /* USER */
-  val= tmp_sctx->user && tmp_sctx->user != slave_user ? tmp_sctx->user :
-        (tmp->system_thread ? "system user" : "unauthenticated user");
+  val= tmp_sctx->user && (tmp_sctx->user != slave_user &&
+       tmp_sctx->user != wsrep_user) ? tmp_sctx->user :
+       (tmp->system_thread ? "system user" : "unauthenticated user");
   arg->table->field[1]->store(val, strlen(val), cs);
   /* HOST */
   if (tmp->peer_port && (tmp_sctx->host || tmp_sctx->ip) &&
@@ -4456,7 +4503,7 @@ bool get_lookup_field_values(THD *thd, COND *cond, bool fix_table_name_case,
     break;
   }
 
-  if (lower_case_table_names && !rc)
+  if (lower_case_table_names == 1 && !rc)
   {
     if (lookup_field_values->db_value.str && lookup_field_values->db_value.str[0])
       lookup_field_values->db_value= thd->make_ident_casedn(
@@ -4475,6 +4522,12 @@ bool get_lookup_field_values(THD *thd, COND *cond, bool fix_table_name_case,
 
 enum enum_schema_tables get_schema_table_idx(ST_SCHEMA_TABLE *schema_table)
 {
+  if (schema_table < schema_tables ||
+      schema_table > &schema_tables[SCH_N_SERVER_TABLES])
+  {
+    return SCH_PLUGIN_TABLE;
+  }
+
   return (enum enum_schema_tables) (schema_table - &schema_tables[0]);
 }
 
@@ -5281,21 +5334,19 @@ static int fill_schema_table_from_frm(THD *thd, MEM_ROOT *mem_root,
   res= open_table_from_share(thd, share, table_name, 0,
                              EXTRA_RECORD | OPEN_FRM_FILE_ONLY,
                              thd->open_options, &tbl, FALSE);
-  if (res && hide_object_error(thd->get_stmt_da()->sql_errno()))
-    res= 0;
+  if (res)
+  {
+    if (hide_object_error(thd->get_stmt_da()->sql_errno()))
+      res= 0;
+  }
   else
   {
-    char buf[NAME_CHAR_LEN + 1];
-    if (unlikely(res))
-      get_table_engine_for_i_s(thd, buf, &table_list, db_name, table_name);
-
     tbl.s= share;
     table_list.table= &tbl;
     table_list.view= (LEX*) share->is_view;
     bool res2= schema_table->process_table(thd, &table_list, table, res,
                                            db_name, table_name);
-    if (res == 0)
-      closefrm(&tbl);
+    closefrm(&tbl);
     res= res2;
   }
 
@@ -5340,7 +5391,7 @@ end:
 
 static privilege_t get_schema_privileges_for_show(THD *thd, TABLE_LIST *tables,
                                                   const privilege_t need,
-                                                  bool any)
+                                                  bool on_any_column)
 {
 #ifndef NO_EMBEDDED_ACCESS_CHECKS
   /* 
@@ -5348,13 +5399,16 @@ static privilege_t get_schema_privileges_for_show(THD *thd, TABLE_LIST *tables,
     necessary privileges, but the caller didn't pass down the GRANT_INFO
     object, so we have to rediscover everything again :( 
   */
-  if (!(thd->col_access & need))
-  {
-    check_grant(thd, need, tables, 0, 1, 1);
-    return (any ? tables->grant.all_privilege() 
-                : tables->grant.privilege) & need;
-  }
-  return thd->col_access & need;
+  if (thd->col_access & need)
+    return thd->col_access & need;
+
+  privilege_t all3= acl_get_all3(thd->security_ctx, tables->table->s->db.str, 0);
+  if (all3 & need)
+    return all3 & need;
+
+  check_grant(thd, need, tables, 0, 1, true);
+  return (on_any_column ? tables->grant.all_privilege()
+                        : tables->grant.privilege) & need;
 #else
   return need;
 #endif
@@ -5438,30 +5492,6 @@ int get_all_tables(THD *thd, TABLE_LIST *tables, COND *cond)
   uint table_open_method= tables->table_open_method;
   bool can_deadlock;
   MEM_ROOT tmp_mem_root;
-  /*
-    We're going to open FRM files for tables.
-    In case of VIEWs that contain stored function calls,
-    these stored functions will be parsed and put to the SP cache.
-
-    Suppose we have a view containing a stored function call:
-      CREATE VIEW v1 AS SELECT f1() AS c1;
-    and now we're running:
-      SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME=f1();
-    If a parallel thread invalidates the cache,
-    e.g. by creating or dropping some stored routine,
-    the SELECT query will re-parse f1() when processing "v1"
-    and replace the outdated cached version of f1() to a new one.
-    But the old version of f1() is referenced from the m_sp member
-    of the Item_func_sp instances used in the WHERE condition.
-    We cannot destroy it. To avoid such clashes, let's remember
-    all old routines into a temporary SP cache collection
-    and process tables with a new empty temporary SP cache collection.
-    Then restore to the old SP cache collection at the end.
-  */
-  Sp_caches old_sp_caches;
-
-  old_sp_caches.sp_caches_swap(*thd);
-
   bzero(&tmp_mem_root, sizeof(tmp_mem_root));
 
   /*
@@ -5613,6 +5643,8 @@ int get_all_tables(THD *thd, TABLE_LIST *tables, COND *cond)
 
         if (!partial_cond || partial_cond->val_bool())
         {
+          if (thd->is_error())
+            goto err;
           /*
             If table is I_S.tables and open_table_method is 0 (eg SKIP_OPEN)
             we can skip table opening and we don't have lookup value for
@@ -5684,14 +5716,6 @@ int get_all_tables(THD *thd, TABLE_LIST *tables, COND *cond)
 err:
   thd->restore_backup_open_tables_state(&open_tables_state_backup);
   free_root(&tmp_mem_root, 0);
-
-  /*
-    Now restore to the saved SP cache collection
-    and clear the temporary SP cache collection.
-  */
-  old_sp_caches.sp_caches_swap(*thd);
-  old_sp_caches.sp_caches_clear();
-
   DBUG_RETURN(error);
 }
 
@@ -6052,6 +6076,17 @@ static int get_schema_tables_record(THD *thd, TABLE_LIST *tables,
       {
         file->print_error(info_error, MYF(0));
         goto err;
+      }
+
+      if (show_table->s->hlindexes())
+      {
+          // make sure hlindex is opened
+          if (show_table->hlindex || !show_table->hlindex_open(show_table->s->keys))
+          {
+              handler *hi= show_table->hlindex->file;
+              if (!hi->info(HA_STATUS_VARIABLE))
+                  file->stats.index_file_length+= hi->stats.data_file_length;
+          }
       }
 
       enum row_type row_type = file->get_row_type();
@@ -7725,9 +7760,9 @@ static int get_schema_constraints_record(THD *thd, TABLE_LIST *tables,
 }
 
 
-static bool store_trigger(THD *thd, Trigger *trigger,
-                          TABLE *table, const LEX_CSTRING *db_name,
-                          const LEX_CSTRING *table_name)
+static bool store_trigger(THD *thd, Trigger *trigger, TABLE *table,
+                          const LEX_CSTRING *db_name,
+                          const LEX_CSTRING *table_name, bool trigger_priv)
 {
   CHARSET_INFO *cs= system_charset_info;
   LEX_CSTRING sql_mode_rep;
@@ -7749,7 +7784,20 @@ static bool store_trigger(THD *thd, Trigger *trigger,
   table->field[5]->store(db_name->str, db_name->length, cs);
   table->field[6]->store(table_name->str, table_name->length, cs);
   table->field[7]->store(trigger->action_order);
-  table->field[9]->store(trigger_body.str, trigger_body.length, cs);
+
+  if (trigger_priv)
+  {
+    table->field[9]->set_notnull();
+    table->field[18]->set_notnull();
+    table->field[9]->store(trigger_body.str, trigger_body.length, cs);
+    table->field[18]->store(definer_buffer.str, definer_buffer.length, cs);
+  }
+  else
+  {
+    table->field[9]->set_null();
+    table->field[18]->set_null();
+  }
+
   table->field[10]->store(STRING_WITH_LEN("ROW"), cs);
   table->field[11]->store(trg_action_time_type_names[trigger->action_time].str,
                           trg_action_time_type_names[trigger->action_time].length, cs);
@@ -7769,7 +7817,6 @@ static bool store_trigger(THD *thd, Trigger *trigger,
 
   sql_mode_string_representation(thd, trigger->sql_mode, &sql_mode_rep);
   table->field[17]->store(sql_mode_rep.str, sql_mode_rep.length, cs);
-  table->field[18]->store(definer_buffer.str, definer_buffer.length, cs);
   table->field[19]->store(&trigger->client_cs_name, cs);
   table->field[20]->store(&trigger->connection_cl_name, cs);
   table->field[21]->store(&trigger->db_cl_name, cs);
@@ -7789,8 +7836,20 @@ static int get_schema_triggers_record(THD *thd, TABLE_LIST *tables,
     Table_triggers_list *triggers= tables->table->triggers;
     int event, timing;
 
-    if (check_table_access(thd, TRIGGER_ACL, tables, FALSE, 1, TRUE))
-      goto ret;
+#ifndef NO_EMBEDDED_ACCESS_CHECKS
+    bool trigger_priv=
+                !check_table_access(thd, TRIGGER_ACL, tables, FALSE, 1, TRUE);
+
+    const privilege_t need= (INSERT_ACL | UPDATE_ACL | DELETE_ACL);
+    if (!(trigger_priv || (thd->col_access & need)))
+    {
+      check_grant(thd, need, tables, 0, 1, 1);
+      if (!(tables->grant.all_privilege() & need))
+        DBUG_RETURN(0);
+    }
+#else
+    bool trigger_priv= true;
+#endif
 
     for (event= 0; event < (int)TRG_EVENT_MAX; event++)
     {
@@ -7803,13 +7862,12 @@ static int get_schema_triggers_record(THD *thd, TABLE_LIST *tables,
              trigger;
              trigger= trigger->next)
         {
-          if (store_trigger(thd, trigger, table, db_name, table_name))
+          if (store_trigger(thd, trigger, table, db_name, table_name, trigger_priv))
             DBUG_RETURN(1);
         }
       }
     }
   }
-ret:
   DBUG_RETURN(0);
 }
 
@@ -10299,7 +10357,7 @@ ST_FIELD_INFO triggers_fields_info[]=
   Column("EVENT_OBJECT_TABLE",        Name(), NOT_NULL, "Table",    OPEN_FRM_ONLY),
   Column("ACTION_ORDER",        SLonglong(4), NOT_NULL,             OPEN_FRM_ONLY),
   Column("ACTION_CONDITION", Longtext(65535), NULLABLE,             OPEN_FRM_ONLY),
-  Column("ACTION_STATEMENT", Longtext(65535), NOT_NULL, "Statement",OPEN_FRM_ONLY),
+  Column("ACTION_STATEMENT", Longtext(65535), NULLABLE, "Statement",OPEN_FRM_ONLY),
   Column("ACTION_ORIENTATION",    Varchar(9), NOT_NULL,             OPEN_FRM_ONLY),
   Column("ACTION_TIMING",         Varchar(6), NOT_NULL, "Timing",   OPEN_FRM_ONLY),
   Column("ACTION_REFERENCE_OLD_TABLE",Name(), NULLABLE,             OPEN_FRM_ONLY),
@@ -10309,7 +10367,7 @@ ST_FIELD_INFO triggers_fields_info[]=
   /* 2 here indicates 2 decimals */
   Column("CREATED",              Datetime(2), NULLABLE, "Created",  OPEN_FRM_ONLY),
   Column("SQL_MODE",               SQLMode(), NOT_NULL, "sql_mode", OPEN_FRM_ONLY),
-  Column("DEFINER",                Definer(), NOT_NULL, "Definer",  OPEN_FRM_ONLY),
+  Column("DEFINER",                Definer(), NULLABLE, "Definer",  OPEN_FRM_ONLY),
   Column("CHARACTER_SET_CLIENT",    CSName(), NOT_NULL, "character_set_client",
                                                                  OPEN_FRM_ONLY),
   Column("COLLATION_CONNECTION",    CLName(), NOT_NULL, "collation_connection",
@@ -10491,6 +10549,13 @@ void init_fill_schema_files_row(TABLE* table)
   table->field[IS_FILES_STATUS]->store("NORMAL", 6, system_charset_info);
 }
 
+
+/*
+  gcc 7.5.0 uses a lot of stack at startup to resolve Column() expressions
+  Note, do not use PRAGMA_REENABLE_CHECK_STACK_FRAME later on in this file
+  as this causes compilation to fail.
+*/
+PRAGMA_DISABLE_CHECK_STACK_FRAME_EXTRA
 
 namespace Show {
 
@@ -10875,7 +10940,7 @@ ST_SCHEMA_TABLE schema_tables[]=
   {Lex_ident_i_s_table(), 0, 0, 0, 0, 0, 0, 0, 0, 0}
 };
 
-static_assert(array_elements(schema_tables) == SCH_ENUM_SIZE + 1,
+static_assert(array_elements(schema_tables) == SCH_N_SERVER_TABLES + 1,
               "Update enum_schema_tables as well.");
 
 int initialize_schema_table(void *plugin_)

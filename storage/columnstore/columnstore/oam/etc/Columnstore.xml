@@ -58,6 +58,7 @@
 		<DBRMRoot>/var/lib/columnstore/data1/systemFiles/dbrm/BRM_saves</DBRMRoot>
 		<TableLockSaveFile>/var/lib/columnstore/data1/systemFiles/dbrm/tablelocks</TableLockSaveFile>
 		<DBRMTimeOut>15</DBRMTimeOut> <!-- in seconds -->
+		<DBRMUnresponsiveTimeout>300</DBRMUnresponsiveTimeout>
 		<DBRMSnapshotInterval>100000</DBRMSnapshotInterval>
 		<WaitPeriod>10</WaitPeriod> <!-- in seconds -->
 		<MemoryCheckPercent>95</MemoryCheckPercent> <!-- Max real memory to limit growth of buffers to -->
@@ -163,7 +164,7 @@
 		<MaxOpenFiles>2K</MaxOpenFiles>
 		<DecreaseOpenFilesCount>200</DecreaseOpenFilesCount>
 		<FDCacheTrace>0</FDCacheTrace>
-		<NumBlocksPct>50</NumBlocksPct>
+		<NumBlocksPct>20</NumBlocksPct>
 	</DBBC>
 	<Installation>
 		<ServerTypeInstall>2</ServerTypeInstall>
@@ -186,7 +187,7 @@
 		<MaxBuckets>128</MaxBuckets>
 		<MaxElems>128K</MaxElems>  <!-- 128 buckets * 128K * 16 = 256 MB -->
 		<PmMaxMemorySmallSide>1G</PmMaxMemorySmallSide>
-		<TotalUmMemory>25%</TotalUmMemory>
+		<TotalUmMemory>65%</TotalUmMemory>
 		<CPUniqueLimit>100</CPUniqueLimit>
 		<AllowDiskBasedJoin>N</AllowDiskBasedJoin>
 		<TempFileCompression>Y</TempFileCompression>
@@ -203,8 +204,8 @@
 			  is 20 extents worth of work for the PMs to process at any given time.
 			  ProcessorThreadsPerScan * MaxOutstandingRequests should be at least
 			  as many threads are available across all PMs.  -->
-		<!-- <ProcessorThreadsPerScan>16</ProcessorThreadsPerScan> --> 
-		<!-- MaxOutstandingRequests is a windows size for outstanding PrimitiveJobs messages per query step. 
+		<!-- <ProcessorThreadsPerScan>16</ProcessorThreadsPerScan> -->
+		<!-- MaxOutstandingRequests is a windows size for outstanding PrimitiveJobs messages per query step.
 			A bigger number increases PrimProc workload. -->
 		<MaxOutstandingRequests>20000</MaxOutstandingRequests>
 		<ThreadPoolSize>1000</ThreadPoolSize>
@@ -248,4 +249,8 @@
 	<Rewrites>
 		<CommonLeafConjunctionsToTop>Y</CommonLeafConjunctionsToTop>
 	</Rewrites>
+	<OptimizerRules>
+		<predicate_pushdown>true</predicate_pushdown>
+		<parallel_ces>true</parallel_ces>
+	</OptimizerRules>
 </Columnstore>

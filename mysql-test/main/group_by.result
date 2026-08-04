@@ -1,4 +1,3 @@
-drop table if exists t1,t2,t3;
 SELECT 1 FROM (SELECT 1) as a  GROUP BY SUM(1);
 ERROR HY000: Invalid use of group function
 CREATE TABLE t1 (
@@ -1919,7 +1918,7 @@ SELECT SUBSTRING(a,1,10), LENGTH(a), GROUP_CONCAT(b) FROM t1 GROUP BY a;
 SUBSTRING(a,1,10)	LENGTH(a)	GROUP_CONCAT(b)
 1111111111	1300	one,two
 Warnings:
-Warning	4203	2 values were longer than max_sort_length. Sorting used only the first 1024 bytes
+Warning	4202	2 values were longer than max_sort_length. Sorting used only the first 1024 bytes
 EXPLAIN 
 SELECT SUBSTRING(a,1,10), LENGTH(a) FROM t1 GROUP BY a;
 id	1
@@ -1936,7 +1935,7 @@ SELECT SUBSTRING(a,1,10), LENGTH(a) FROM t1 GROUP BY a;
 SUBSTRING(a,1,10)	LENGTH(a)
 1111111111	1300
 Warnings:
-Warning	4203	1 values were longer than max_sort_length. Sorting used only the first 1024 bytes
+Warning	4202	1 values were longer than max_sort_length. Sorting used only the first 1024 bytes
 DROP TABLE t1;
 #
 # Bug#57688 Assertion `!table || (!table->write_set || bitmap_is_set(table->write_set, field
@@ -2733,7 +2732,7 @@ f1	f2
 	NULL
 NULL	NULL
 Warnings:
-Warning	4203	116 values were longer than max_sort_length. Sorting used only the first 1024 bytes
+Warning	4202	116 values were longer than max_sort_length. Sorting used only the first 1024 bytes
 SET @@sort_buffer_size = @old_sort_buff_size;
 DROP TABLE t1;
 #
@@ -3016,8 +3015,80 @@ UPDATE t1 SET c=1 ORDER BY (SELECT c);
 ERROR 42S22: Unknown column 'c' in 'SET'
 DROP TABLE t1;
 #
-# End of 10.5 tests
+# MDEV-35238: Wrong results from a tables with a single record and an aggregate
 #
+CREATE OR REPLACE TABLE t1 (a int) ENGINE=myisam;
+SELECT 1+0, min(1) FROM t1 WHERE if(uuid_short(), a,1);
+1+0	min(1)
+1	NULL
+explain format=json SELECT 1+0, min(1) FROM t1 WHERE if(uuid_short(), a,1);
+EXPLAIN
+{
+  "query_block": {
+    "select_id": 1,
+    "table": {
+      "message": "Impossible WHERE noticed after reading const tables"
+    }
+  }
+}
+INSERT INTO t1 VALUES (NULL);
+SELECT 1+0, min(1) FROM t1 WHERE if(uuid_short(), a,1);
+1+0	min(1)
+1	NULL
+explain format=json SELECT 1+0, min(1) FROM t1 WHERE if(uuid_short(), a,1);
+EXPLAIN
+{
+  "query_block": {
+    "select_id": 1,
+    "pseudo_bits_condition": "if(uuid_short(),NULL,1)",
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "t1",
+          "access_type": "system",
+          "rows": 1,
+          "filtered": 100
+        }
+      }
+    ]
+  }
+}
+DROP TABLE t1;
+CREATE TABLE t1 (a int PRIMARY KEY) ENGINE=myisam;
+INSERT INTO t1 VALUES (1);
+CREATE TABLE t2 (a int NOT NULL) ENGINE=myisam;
+INSERT INTO t2 VALUES (10);
+SELECT 1+0, MIN(t1.a) FROM t1,t2 WHERE t2.a = rand();
+1+0	MIN(t1.a)
+1	1
+explain format=json SELECT 1+0, MIN(t1.a) FROM t1,t2 WHERE t2.a = rand();
+EXPLAIN
+{
+  "query_block": {
+    "select_id": 1,
+    "pseudo_bits_condition": "10 = rand()",
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "t1",
+          "access_type": "system",
+          "rows": 1,
+          "filtered": 100
+        }
+      },
+      {
+        "table": {
+          "table_name": "t2",
+          "access_type": "system",
+          "rows": 1,
+          "filtered": 100
+        }
+      }
+    ]
+  }
+}
+DROP TABLE t1,t2;
+# End of 10.5 tests
 #
 # Test new group_min_max optimization
 #
@@ -3049,3 +3120,37 @@ explain select a from t1 where a in (1,2,3) and c=1 group by a;
 id	select_type	table	type	possible_keys	key	key_len	ref	rows	Extra
 1	SIMPLE	t1	range	a	a	5	NULL	1161	Using where; Using index
 drop table t1;
+# End of 11.4 tests
+#
+# MDEV-38709 ASAN heap-buffer-overflow in my_convert_using_func
+#
+CREATE TABLE t1 (a varchar(1024));
+INSERT INTO t1 VALUES
+('LOXRI'),('willing'),('bright'),('behavior'),('RUQIW'),('z'),('RFRYY'),
+('KQFQA'),('b'),('ZKUAX'),('l'),('z'),('t-shirt'),('o'),('o'),('c'),('MOUYN'),
+('v'),('precise'),('QCOHK'),('c'),('any'),('hers'),('e'),('we'),('mood'),
+('AVBWK'),('h'),('frequent'),('AUZDU'),('z'),('sculpture'),('passion'),('n'),
+('b'),('sodium'),('j'),('power'),('y'),('CHJYX'),('YYULQ'),('h'),('HRMPR'),
+('p'),('a'),('r'),('m'),('s'),('different'),('QABLI'),('s'),('p'),('train'),
+('cause'),('MYEFD'),('fierce'),('r'),('l'),('x'),('monthly'),('x'),('t'),
+('RQWBD'),('panic'),('HDRLD'),('m'),('j'),('r'),('convert'),('simple'),('y'),
+('b'),('f'),('flip'),('l'),('desire'),('film');
+CREATE TABLE t2 (b varchar(1024));
+INSERT INTO t2 VALUES
+('c'),('BPYFY'),('i'),('l'),('n'),('programming'),('r'),('then'),('t'),
+('MVAUI'),('XQGSK'),('i'),('regret'),('m'),('XIDWZ'),('KORLB'),('agree'),
+('relatively'),('frequency'),('certainly');
+SELECT a, b AS b1, b AS b2 FROM t1 JOIN t2 WHERE a IS NOT NULL GROUP BY a, b1, b2 LIMIT 1000,10;
+a	b1	b2
+v	r	r
+v	regret	regret
+v	relatively	relatively
+v	t	t
+v	then	then
+v	XIDWZ	XIDWZ
+v	XQGSK	XQGSK
+we	agree	agree
+we	BPYFY	BPYFY
+we	c	c
+DROP TABLE t1, t2;
+# End of 11.8 tests

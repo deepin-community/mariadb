@@ -241,8 +241,6 @@ bool compare_table_with_partition(THD *thd, TABLE *table, TABLE *part_table,
     part_create_info.row_type= table->s->row_type;
   }
 
-  part_create_info.table= part_table;
-
   /*
     NOTE: ha_blackhole does not support check_if_compatible_data,
     so this always fail for blackhole tables.
@@ -630,7 +628,8 @@ bool Sql_cmd_alter_table_exchange_partition::
   ddl_log.new_table_id.length= MY_UUID_SIZE;
 
   /* set lock pruning on first table */
-  const Lex_cstring_strlen partition_name= alter_info->partition_names.head();
+  const Lex_cstring_strlen partition_name=
+    Lex_cstring_strlen(alter_info->partition_names.head());
   if (unlikely(table_list->table->part_info->
                set_named_partition_bitmap(partition_name.str,
                                           partition_name.length)))

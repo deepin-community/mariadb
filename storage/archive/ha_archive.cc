@@ -826,7 +826,7 @@ int ha_archive::create(const char *name, TABLE *table_arg,
 #endif /* HAVE_READLINK */
   {
     if (create_info->data_file_name)
-      my_error(WARN_OPTION_IGNORED, MYF(ME_WARNING), "DATA DIRECTORY");
+      my_error(WARN_OPTION_IGNORED, MYF(ME_NOTE), "DATA DIRECTORY");
 
     fn_format(name_buff, name, "", ARZ,
               MY_REPLACE_EXT | MY_UNPACK_FILENAME);
@@ -834,8 +834,8 @@ int ha_archive::create(const char *name, TABLE *table_arg,
   }
 
   /* Archive engine never uses INDEX DIRECTORY. */
-  if (create_info->index_file_name)
-      my_error(WARN_OPTION_IGNORED, MYF(ME_WARNING), "INDEX DIRECTORY");
+  if (create_info->index_file_name && table_arg->s->keys)
+      my_error(WARN_OPTION_IGNORED, MYF(ME_NOTE), "INDEX DIRECTORY");
 
   /*
     There is a chance that the file was "discovered". In this case
@@ -1160,22 +1160,12 @@ int ha_archive::index_read(uchar *buf, const uchar *key,
                              uint key_len, enum ha_rkey_function find_flag)
 {
   int rc;
-  DBUG_ENTER("ha_archive::index_read");
-  rc= index_read_idx(buf, active_index, key, key_len, find_flag);
-  DBUG_RETURN(rc);
-}
-
-
-int ha_archive::index_read_idx(uchar *buf, uint index, const uchar *key,
-                                 uint key_len, enum ha_rkey_function find_flag)
-{
-  int rc;
   bool found= 0;
-  KEY *mkey= &table->key_info[index];
+  KEY *mkey= &table->key_info[active_index];
   current_k_offset= mkey->key_part->offset;
   current_key= key;
   current_key_len= key_len;
-  DBUG_ENTER("ha_archive::index_read_idx");
+  DBUG_ENTER("ha_archive::index_read");
 
   rc= rnd_init(TRUE);
 

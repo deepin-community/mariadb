@@ -6,13 +6,14 @@ from shutil import copyfile
 
 import requests
 
-from cmapi_server.controllers.dispatcher import _version
+from cmapi_server.constants import MCSProgs, _version
 from cmapi_server.managers.process import MCSProcessManager
 from cmapi_server.test.unittest_global import (
-    BaseServerTestCase, MCS_CONFIG_FILEPATH, COPY_MCS_CONFIG_FILEPATH,
+    COPY_MCS_CONFIG_FILEPATH,
+    MCS_CONFIG_FILEPATH,
     TEST_MCS_CONFIG_FILEPATH,
+    BaseServerTestCase,
 )
-
 
 logging.basicConfig(level='DEBUG')
 requests.urllib3.disable_warnings()
@@ -29,14 +30,14 @@ class BaseClusterTestCase(BaseServerTestCase):
     def tearDownClass(cls) -> None:
         copyfile(COPY_MCS_CONFIG_FILEPATH, MCS_CONFIG_FILEPATH)
         os.remove(os.path.abspath(COPY_MCS_CONFIG_FILEPATH))
-        MCSProcessManager.stop_node(is_primary=True)
-        MCSProcessManager.start_node(is_primary=True)
+        MCSProcessManager.stop_node(is_primary=True, use_sudo=False)
+        MCSProcessManager.start_node(is_primary=True, use_sudo=False)
         return super().tearDownClass()
 
     def setUp(self) -> None:
         copyfile(TEST_MCS_CONFIG_FILEPATH, MCS_CONFIG_FILEPATH)
-        MCSProcessManager.stop_node(is_primary=True)
-        MCSProcessManager.start_node(is_primary=True)
+        MCSProcessManager.stop_node(is_primary=True, use_sudo=False)
+        MCSProcessManager.start_node(is_primary=True, use_sudo=False)
         return super().setUp()
 
 
@@ -109,7 +110,7 @@ class ClusterShutdownTestCase(BaseClusterTestCase):
             controllernode = subprocess.check_output(
                 ['pgrep', 'controllernode']
             )
-        except Exception as e:
+        except Exception:
             controllernode = None
         self.assertIsNotNone(controllernode)
 
@@ -125,7 +126,7 @@ class ClusterShutdownTestCase(BaseClusterTestCase):
             controllernode = subprocess.check_output(
                 ['pgrep', 'controllernode']
             )
-        except Exception as e:
+        except Exception:
             controllernode = None
         self.assertIsNone(controllernode)
 
@@ -147,7 +148,7 @@ class ClusterModesetTestCase(BaseClusterTestCase):
         )
         error = resp.json()['error']
         self.assertEqual(resp.status_code, 422)
-        self.assertEqual(error, 'No master found in the cluster.')
+        self.assertEqual(error, 'There are no nodes in the cluster.')
 
     def test_add_node_and_set_readonly(self):
         payload = {'node': socket.gethostname()}
@@ -197,9 +198,9 @@ class ClusterAddNodeTestCase(BaseClusterTestCase):
         )
         self.assertEqual(resp.status_code, 200)
 
-        # Check Columntore started
+        # Check Columnstore started
         controllernode = subprocess.check_output(
-            ['pgrep', 'controllernode'])
+            ['pgrep', MCSProgs.CONTROLLER_NODE])
         self.assertIsNotNone(controllernode)
 
 
