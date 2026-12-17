@@ -24,10 +24,19 @@ trap 'exit 3'  INT QUIT TERM
 OS="$(uname)"
 
 # Setting the paths for some utilities on CentOS
-export PATH="${PATH:+$PATH:}/usr/local/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
+export PATH="${PATH:+$PATH:}/usr/local/bin:/usr/local/sbin:/bin:/sbin:/usr/bin:/usr/sbin"
 if [ "$OS" != 'Darwin' ]; then
-    export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}/usr/local/lib:/usr/lib:/lib:/opt/lib"
+    export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}/usr/local/lib:/lib:/usr/lib:/opt/lib"
 fi
+
+safe()
+{
+  if [[ "${!1}" = *[\ \'\`\$]* ]]; then
+    wsrep_log_error "Invalid value for $1: ${!1}"
+    exit 21
+  fi
+  echo "${!1}"
+}
 
 commandex()
 {
@@ -1267,6 +1276,13 @@ check_sockets_utils()
     lsof_available=0
     sockstat_available=0
     ss_available=0
+    raw_socket_check=0
+
+    if [ -n "$(commandex selinuxenabled)" ] && selinuxenabled; then
+        raw_socket_check=1
+        wsrep_log_info "/proc/net/tcp{,6} is being used directly to avoid excessive selinux AVC notices"
+        return 0
+    fi
 
     socket_utility="$(commandex ss)"
     if [ -n "$socket_utility" ]; then
@@ -1335,7 +1351,11 @@ check_port()
 
     local rc=2 # ENOENT
 
-    if [ $ss_available -ne 0 ]; then
+    if [ $raw_socket_check -ne 0 ]; then
+        for key in $(awk -v p="$port" 'BEGIN { hex_port = sprintf(":%04X", p) } $2 ~ hex_port && $4 == "0A" { print $10 }' /proc/net/tcp /proc/net/tcp6); do
+            return 0
+        done
+    elif [ $ss_available -ne 0 ]; then
         $socket_utility $ss_opts -t "( sport = :$port )" 2>/dev/null | \
             grep -q -E "[[:space:]]users:[[:space:]]?\\(.*\\(\"($utils)[^[:space:]]*\"[^)]*,pid=$pid(,[^)]*)?\\)" && rc=0
     elif [ $sockstat_available -ne 0 ]; then
@@ -1433,9 +1453,13 @@ verify_ca_matches_cert()
 
     local not_match=0
     local errmsg
+    # -untrusted lets intermediate CAs bundled after the leaf complete the
+    # chain to the CA. Safe despite the name: these are only candidate links,
+    # still rejected unless signed back to the trusted CA (-CAfile).
     errmsg=$("$OPENSSL_BINARY" verify -verbose \
                                ${ca:+ -CAfile} ${ca:+ "$ca"} \
                                ${cap:+ -CApath} ${cap:+ "$cap"} \
+                               -untrusted "$cert" \
                                "$cert" 2>&1) || not_match=1
 
     if [ $not_match -eq 1 ]; then
@@ -1671,6 +1695,20 @@ check_server_ssl_config()
                "and ssl-key) are ignored by SST due to presence" \
                "of the tca[path], tcert and/or tkey in the [sst] section"
         fi
+    fi
+    # Role-specific overrides: the joiner is the TLS server (listener),
+    # the donor the TLS client (connector). Allow a distinct cert, key
+    # and CA per role for setups where they differ.
+    if [ "$WSREP_SST_OPT_ROLE" = 'joiner' ]; then
+        tcert=$(parse_cnf "$encgroups" 'ssl-server-ca' "$tcert")
+        tcap=$(parse_cnf "$encgroups" 'ssl-server-capath' "$tcap")
+        tpem=$(parse_cnf "$encgroups" 'ssl-server-cert' "$tpem")
+        tkey=$(parse_cnf "$encgroups" 'ssl-server-key' "$tkey")
+    else
+        tcert=$(parse_cnf "$encgroups" 'ssl-client-ca' "$tcert")
+        tcap=$(parse_cnf "$encgroups" 'ssl-client-capath' "$tcap")
+        tpem=$(parse_cnf "$encgroups" 'ssl-client-cert' "$tpem")
+        tkey=$(parse_cnf "$encgroups" 'ssl-client-key' "$tkey")
     fi
     if [ -n "$tcert" ]; then
         if [ "${tcert%/}" != "$tcert" -o -d "$tcert" ]; then
@@ -1946,5 +1984,18 @@ wsrep_check_datadir
 create_data
 
 SST_PID="$DATA/wsrep_sst.pid"
+
+if [ -n "${MTR_SST_JOINER_DELAY:-}" ]; then
+    MTR_SST_JOINER_DELAY=$(trim_string "$MTR_SST_JOINER_DELAY")
+fi
+
+simulate_long_sst()
+{
+    # Delay for MTR tests if needed to simulate long SST/IST:
+    if [ ${MTR_SST_JOINER_DELAY:-0} -gt 0 ]; then
+        wsrep_log_info "Sleeping $MTR_SST_JOINER_DELAY seconds for MTR test"
+        sleep $MTR_SST_JOINER_DELAY
+    fi
+}
 
 wsrep_log_info "$WSREP_METHOD $WSREP_TRANSFER_TYPE started on $WSREP_SST_OPT_ROLE"

@@ -195,7 +195,7 @@ int spider_udf_direct_sql_create_conn_key(
         spider_dbton[roop_count2].wrapper : "NULL"));
     if (
       spider_dbton[roop_count2].wrapper &&
-      !strcmp(direct_sql->tgt_wrapper, spider_dbton[roop_count2].wrapper)
+      !strcasecmp(direct_sql->tgt_wrapper, spider_dbton[roop_count2].wrapper)
     ) {
         if (spider_dbton[roop_count2].db_access_type ==
           SPIDER_DB_ACCESS_TYPE_SQL)
@@ -251,7 +251,7 @@ int spider_udf_direct_sql_create_conn_key(
   tmp_name= direct_sql->conn_key + 1;
   spider_create_conn_key_add_one(&counter, &tmp_name, direct_sql->tgt_wrapper);
   spider_create_conn_key_add_one(&counter, &tmp_name, direct_sql->tgt_host);
-  my_sprintf(port_str, (port_str, "%05ld", direct_sql->tgt_port));
+  snprintf(port_str, sizeof(port_str), "%05ld", direct_sql->tgt_port);
   spider_create_conn_key_add_one(&counter, &tmp_name, port_str);
   spider_create_conn_key_add_one(&counter, &tmp_name, direct_sql->tgt_socket);
   counter++;
@@ -1039,7 +1039,7 @@ int spider_udf_set_direct_sql_param_default(
             spider_dbton[roop_count].wrapper : "NULL"));
         if (
           spider_dbton[roop_count].wrapper &&
-          !strcmp(direct_sql->tgt_wrapper,
+          !strcasecmp(direct_sql->tgt_wrapper,
             spider_dbton[roop_count].wrapper)
         ) {
           if (spider_dbton[roop_count].db_access_type ==

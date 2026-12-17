@@ -75,9 +75,19 @@ void handler::calculate_costs(Cost_estimate *cost, uint keyno,
   {
     /* Clustered index */
     io_blocks= unassigned_single_point_ranges;
-    cost->index_cost= ha_keyread_time(keyno, n_ranges,
-                                      total_rows + multi_row_ranges,
-                                      io_blocks);
+    if (TEST_NEW_MODE_FLAG(table->in_use, NEW_MODE_FIX_INDEX_LOOKUP_COST))
+    {
+      cost->index_cost=
+        ha_keyread_clustered_time(keyno, n_ranges,
+                                  total_rows + multi_row_ranges,
+                                  io_blocks);
+    }
+    else
+    {
+      cost->index_cost= ha_keyread_time(keyno, n_ranges,
+                                        total_rows + multi_row_ranges,
+                                        io_blocks);
+    }
     cost->copy_cost=  rows2double(total_rows) * ROW_COPY_COST;
   }
   /* Adjust io cost to data size */
@@ -163,7 +173,7 @@ handler::multi_range_read_info_const(uint keyno, RANGE_SEQ_IF *seq,
   */
   ulonglong single_point_ranges= 0;
   /*
-    The counter of of single point ranges that we succeded to assign
+    The counter of single point ranges that we succeded to assign
     to some blocks
   */
   ulonglong assigned_single_point_ranges= 0;
@@ -178,11 +188,9 @@ handler::multi_range_read_info_const(uint keyno, RANGE_SEQ_IF *seq,
   */
   ulonglong unassigned_single_point_ranges= 0;
 
-  uint len= table->key_info[keyno].key_length + table->file->ref_length;
-  if (table->file->is_clustering_key(keyno))
-    len= table->s->stored_rec_length;
+  size_t len= table->key_storage_length(keyno);
   /* Assume block is 75 % full */
-  uint avg_block_records= ((uint) (stats.block_size*3/4))/len + 1;
+  size_t avg_block_records= ((uint) (stats.block_size*3/4))/len + 1;
   uint limit= thd->variables.eq_range_index_dive_limit;
   bool use_statistics_for_eq_range= eq_ranges_exceeds_limit(seq,
                                                             seq_init_param,
@@ -1265,7 +1273,7 @@ int DsMrr_impl::dsmrr_init(handler *h_arg, RANGE_SEQ_IF *seq_funcs,
       buf_manager.reset_buffer_sizes= reset_buffer_sizes;
       buf_manager.redistribute_buffer_space= redistribute_buffer_space;
     }
-    else
+    else if (full_buf)
     {
       /* index strategy doesn't need buffer, give all space to rowids*/
       rowid_buffer.set_buffer_space(full_buf, full_buf_end);
@@ -1273,6 +1281,8 @@ int DsMrr_impl::dsmrr_init(handler *h_arg, RANGE_SEQ_IF *seq_funcs,
                                        (int)is_mrr_assoc * sizeof(range_id_t)))
         goto use_default_impl;
     }
+    else
+        goto use_default_impl;
 
     // setup_two_handlers() will call dsmrr_close() will clears the filter.
     // Save its value and restore afterwards.
@@ -1597,7 +1607,7 @@ void DsMrr_impl::reset_buffer_sizes(void *dsmrr_arg)
 void DsMrr_impl::redistribute_buffer_space(void *dsmrr_arg)
 {
   DsMrr_impl *dsmrr= (DsMrr_impl*)dsmrr_arg;
-  uchar *unused_start, *unused_end;
+  uchar *unused_start, *unused_end= nullptr;
   dsmrr->key_buffer->remove_unused_space(&unused_start, &unused_end);
   dsmrr->rowid_buffer.grow(unused_start, unused_end);
 }

@@ -128,10 +128,8 @@ static std::atomic<ulonglong> last_table_id;
 
 	/* Functions defined in this file */
 
-static bool fix_type_pointers(const char ***typelib_value_names,
-                              uint **typelib_value_lengths,
-                              TYPELIB *point_to_type, uint types,
-                              char *names, size_t names_length);
+static bool fix_type_pointers(const char ***, const char **, uint **,
+                              TYPELIB *, uint, char *, size_t);
 
 static field_index_t find_field(Field **fields, uchar *record, uint start,
                                 uint length);
@@ -316,12 +314,7 @@ TABLE_CATEGORY get_table_category(const Lex_ident_db &db,
         name.streq(TRANSACTION_REG_NAME))
       return TABLE_CATEGORY_LOG;
 
-    return TABLE_CATEGORY_MYSQL;
-  }
-
 #ifdef WITH_WSREP
-  if (db.streq(WSREP_LEX_SCHEMA))
-  {
     if(name.streq(WSREP_LEX_STREAMING))
       return TABLE_CATEGORY_INFORMATION;
     if (name.streq(WSREP_LEX_CLUSTER))
@@ -330,8 +323,10 @@ TABLE_CATEGORY get_table_category(const Lex_ident_db &db,
       return TABLE_CATEGORY_INFORMATION;
     if (name.streq(WSREP_LEX_ALLOWLIST))
       return TABLE_CATEGORY_INFORMATION;
-  }
 #endif /* WITH_WSREP */
+
+    return TABLE_CATEGORY_MYSQL;
+  }
 
   return TABLE_CATEGORY_USER;
 }
@@ -791,14 +786,15 @@ err_not_open:
   DBUG_RETURN(share->error);
 }
 
-static bool create_key_infos(const uchar *strpos, const uchar *frm_image_end,
+static bool create_key_infos(THD *thd, const uchar *strpos,
+                             const uchar *frm_image_end,
                              uint keys, KEY *keyinfo, uint new_frm_ver,
                              uint *ext_key_parts, TABLE_SHARE *share, uint len,
                              KEY *first_keyinfo, LEX_STRING *keynames)
 {
   uint i, j, n_length;
   uint primary_key_parts= 0;
-  KEY_PART_INFO *key_part= NULL;
+  KEY_PART_INFO *key_part= NULL, *key_part_end= NULL;
   ulong *rec_per_key= NULL;
   DBUG_ASSERT(keyinfo == first_keyinfo);
   DBUG_ASSERT(share->keys == 0);
@@ -808,7 +804,7 @@ static bool create_key_infos(const uchar *strpos, const uchar *frm_image_end,
     if (!(keyinfo = (KEY*) alloc_root(&share->mem_root, len)))
       return 1;
     bzero((char*) keyinfo, len);
-    key_part= reinterpret_cast<KEY_PART_INFO*> (keyinfo);
+    key_part= key_part_end= reinterpret_cast<KEY_PART_INFO*> (keyinfo);
   }
   bzero((char*)first_keyinfo, sizeof(*first_keyinfo));
 
@@ -848,6 +844,8 @@ static bool create_key_infos(const uchar *strpos, const uchar *frm_image_end,
       keyinfo->algorithm= HA_KEY_ALG_UNDEF;
       strpos+=4;
     }
+    if (keyinfo->algorithm == HA_KEY_ALG_VECTOR)
+      thd->status_var.feature_vector_index++;
 
     if (i == 0)
     {
@@ -876,12 +874,15 @@ static bool create_key_infos(const uchar *strpos, const uchar *frm_image_end,
                                              sizeof(ulong) * *ext_key_parts)))
         return 1;
       bzero((char*) rec_per_key, sizeof(*rec_per_key) * *ext_key_parts);
+      key_part_end= key_part + *ext_key_parts;
     }
 
     keyinfo->key_part=	 key_part;
     keyinfo->rec_per_key= rec_per_key;
     for (j=keyinfo->user_defined_key_parts ; j-- ; key_part++)
     {
+      if (key_part >= key_part_end)
+        return 1;
       if (strpos + (new_frm_ver >= 1 ? 9 : 7) >= frm_image_end)
         return 1;
       if (keyinfo->algorithm != HA_KEY_ALG_LONG_HASH &&
@@ -940,13 +941,17 @@ static bool create_key_infos(const uchar *strpos, const uchar *frm_image_end,
     share->ext_key_parts+= keyinfo->ext_key_parts;
     DBUG_ASSERT(share->ext_key_parts <= *ext_key_parts);
   }
-  keynames->str= (char*) key_part;
-  keynames->length= strnmov(keynames->str, (char *) strpos,
-                            frm_image_end - strpos) - keynames->str;
-  strpos+= keynames->length;
-  if (*strpos++) // key names are \0-terminated
+  if (key_part > key_part_end)
     return 1;
-  keynames->length++; // Include '\0', to make fix_type_pointers() happy.
+  size_t max_keyname_len= MY_MIN(len, (uint)(frm_image_end - strpos));
+  keynames->str= (char*) key_part;
+  keynames->length= strnmov(keynames->str, (char *)strpos,
+                            max_keyname_len) - keynames->str;
+  if (keynames->length >= max_keyname_len)
+    return 1;         // meaning key name was not \0-terminated
+  keynames->length++; // include '\0', to make fix_type_pointers() happy.
+  strpos+= keynames->length;
+  len-= (uint)keynames->length;
 
   //reading index comments
   for (keyinfo= share->key_info, i=0; i < keys; i++, keyinfo++)
@@ -958,11 +963,13 @@ static bool create_key_infos(const uchar *strpos, const uchar *frm_image_end,
       keyinfo->comment.length= uint2korr(strpos);
       strpos+= 2;
 
-      if (strpos + keyinfo->comment.length >= frm_image_end)
+      if (strpos + keyinfo->comment.length >= frm_image_end ||
+          keyinfo->comment.length > len)
         return 1;
       keyinfo->comment.str= strmake_root(&share->mem_root, (char*) strpos,
                                          keyinfo->comment.length);
       strpos+= keyinfo->comment.length;
+      len-= (uint)keyinfo->comment.length;
     } 
     DBUG_ASSERT(MY_TEST(keyinfo->flags & HA_USES_COMMENT) ==
                 (keyinfo->comment.length > 0));
@@ -1081,7 +1088,8 @@ static void mysql57_calculate_null_position(TABLE_SHARE *share,
                                             uchar **null_pos,
                                             uint *null_bit_pos,
                                             const uchar *strpos,
-                                            const uchar *vcol_screen_pos)
+                                            const uchar *vcol_screen_pos,
+                                            const uchar *vcol_screen_end)
 {
   uint field_pack_length= 17;
 
@@ -1092,6 +1100,8 @@ static void mysql57_calculate_null_position(TABLE_SHARE *share,
 
     if ((strpos[10] & MYSQL57_GENERATED_FIELD))
     {
+      if (vcol_screen_pos + MYSQL57_GCOL_HEADER_SIZE >= vcol_screen_end)
+        return;
       /* Skip virtual (not stored) generated field */
       bool stored_in_db= vcol_screen_pos[3];
       vcol_screen_pos+= (uint2korr(vcol_screen_pos + 1) +
@@ -1260,7 +1270,8 @@ bool parse_vcol_defs(THD *thd, MEM_ROOT *mem_root, TABLE *table,
       table->map= 1;
       if (vcol &&
           (field_ptr[0]->check_vcol_sql_mode_dependency(thd, mode) ||
-           vcol->expr->check_assignability_to(field_ptr[0], false)))
+           vcol->expr->check_assignability_to(field_ptr[0],
+             mode == VCOL_INIT_DEPENDENCY_FAILURE_IS_WARNING)))
       {
         DBUG_ASSERT(thd->is_error());
         *error_reported= true;
@@ -1824,6 +1835,8 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
   const uchar *forminfo;
   const uchar *frm_image_end = frm_image + frm_length;
   uchar *record, *null_flags, *null_pos, *UNINIT_VAR(mysql57_vcol_null_pos);
+  uchar *data_start, *data_end;
+  uchar *first_stored= 0, *first_virtual= 0, *next_stored= 0, *next_virtual= 0;
   const uchar *disk_buff, *strpos;
   ulong pos, record_offset;
   ulong rec_buff_length;
@@ -1831,13 +1844,13 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
   KEY	*keyinfo;
   KEY_PART_INFO *key_part= NULL;
   Field  **field_ptr, *reg_field;
-  const char **interval_array;
+  const char **interval_array, **interval_array_end;
   uint *typelib_value_lengths= NULL;
   enum legacy_db_type legacy_db_type;
   my_bitmap_map *bitmaps;
   bool null_bits_are_used;
   uint vcol_screen_length;
-  uchar *vcol_screen_pos;
+  uchar *vcol_screen_pos, *vcol_screen_end;
   LEX_CUSTRING options;
   LEX_CSTRING se_name= empty_clex_str;
   KEY first_keyinfo;
@@ -1847,7 +1860,7 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
   bool vers_can_native= false, frm_created= 0;
   Field_data_type_info_array field_data_type_info_array;
   MEM_ROOT *old_root= thd->mem_root;
-  Virtual_column_info **table_check_constraints;
+  Virtual_column_info **table_check_constr;
   bool *interval_unescaped= NULL;
   extra2_fields extra2;
   bool extra_index_flags_present= FALSE;
@@ -1892,6 +1905,14 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
   /* Length of the MariaDB extra2 segment in the form file. */
   len = uint2korr(frm_image+4);
 
+  if (frm_length < FRM_HEADER_SIZE + len ||
+      !(pos= uint4korr(frm_image + FRM_HEADER_SIZE + len)))
+    goto err;
+
+  forminfo= frm_image + pos;
+  if (forminfo + FRM_FORMINFO_SIZE >= frm_image_end)
+    goto err;
+
   if (read_extra2(frm_image, len, &extra2))
     goto err;
 
@@ -1911,17 +1932,7 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
     if (!share->default_part_plugin)
       goto err;
   }
-#endif
 
-  if (frm_length < FRM_HEADER_SIZE + len ||
-      !(pos= uint4korr(frm_image + FRM_HEADER_SIZE + len)))
-    goto err;
-
-  forminfo= frm_image + pos;
-  if (forminfo + FRM_FORMINFO_SIZE >= frm_image_end)
-    goto err;
-
-#ifdef WITH_PARTITION_STORAGE_ENGINE
   if (frm_image[61] && !share->default_part_plugin)
   {
     enum legacy_db_type db_type= (enum legacy_db_type) (uint) frm_image[61];
@@ -2013,6 +2024,9 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
   share->keys_in_use.init(keys);
   ext_key_parts= key_parts;
 
+  if ((key_parts && !keys) || key_parts < keys)
+    goto err;
+
   if (extra2.index_flags.str && extra2.index_flags.length != keys)
     goto err;
 
@@ -2102,7 +2116,7 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
     share->set_use_ext_keys_flag(plugin_hton(se_plugin)->flags &
                                  HTON_SUPPORTS_EXTENDED_KEYS);
 
-    if (create_key_infos(disk_buff + 6, frm_image_end, keys, keyinfo,
+    if (create_key_infos(thd, disk_buff + 6, frm_image_end, keys, keyinfo,
                          new_frm_ver, &ext_key_parts,
                          share, len, &first_keyinfo, &keynames))
       goto err;
@@ -2174,12 +2188,10 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
     {
       //reading long table comment
       if (next_chunk + 2 > buff_end)
-      {
-          DBUG_PRINT("error",
-                     ("long table comment is not defined in .frm"));
           goto err;
-      }
       share->comment.length = uint2korr(next_chunk);
+      if (next_chunk + 2 + share->comment.length > buff_end)
+          goto err;
       if (! (share->comment.str= strmake_root(&share->mem_root,
              (char*)next_chunk + 2, share->comment.length)))
       {
@@ -2188,28 +2200,28 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
       next_chunk+= 2 + share->comment.length;
     }
 
-    DBUG_ASSERT(next_chunk <= buff_end);
-
     if (share->db_create_options & HA_OPTION_TEXT_CREATE_OPTIONS_legacy)
     {
       if (options.str)
         goto err;
+      if (next_chunk + 4 > buff_end)
+          goto err;
       options.length= uint4korr(next_chunk);
       options.str= next_chunk + 4;
       next_chunk+= options.length + 4;
+      if (next_chunk > buff_end)
+        goto err;
     }
-    DBUG_ASSERT(next_chunk <= buff_end);
   }
   else
   {
-    if (create_key_infos(disk_buff + 6, frm_image_end, keys, keyinfo,
+    if (create_key_infos(thd, disk_buff + 6, frm_image_end, keys, keyinfo,
                          new_frm_ver, &ext_key_parts,
                          share, len, &first_keyinfo, &keynames))
       goto err;
   }
   share->key_block_size= uint2korr(frm_image+62);
   keyinfo= share->key_info;
-
 
   if (extra2.index_flags.str)
     extra_index_flags_present= TRUE;
@@ -2255,6 +2267,8 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
 
   disk_buff= frm_image + pos + FRM_FORMINFO_SIZE;
   share->fields= uint2korr(forminfo+258);
+  if (share->fields <= 0 || share->fields > MAX_FIELDS)
+    goto err;
   if (extra2.field_flags.str && extra2.field_flags.length != share->fields)
     goto err;
   pos= uint2korr(forminfo+260);   /* Length of all screens */
@@ -2275,6 +2289,9 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
     share->comment.str= strmake_root(&share->mem_root, (char*) forminfo+47,
                                      share->comment.length);
   }
+
+  if (hash_fields > share->fields || share->null_fields > share->fields)
+    goto err;
 
   DBUG_PRINT("info",("i_count: %d  i_parts: %d  index: %d  n_length: %d  int_length: %d  com_length: %d  vcol_screen_length: %d", interval_count,interval_parts, keys,n_length,int_length, com_length, vcol_screen_length));
 
@@ -2300,12 +2317,8 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
                         &share->field, (uint)(share->fields+1)*sizeof(Field*),
                         &share->intervals, (uint)interval_count*sizeof(TYPELIB),
                         &share->check_constraints, (uint) share->table_check_constraints * sizeof(Virtual_column_info*),
-                        /*
-                           This looks wrong: shouldn't it be (+2+interval_count)
-                           instread of (+3) ?
-                        */
-                        &interval_array, (uint) (share->fields+interval_parts+ keys+3)*sizeof(char *),
-                        &typelib_value_lengths, total_typelib_value_count * sizeof(uint *),
+                        &interval_array, (uint)total_typelib_value_count * sizeof(char *),
+                        &typelib_value_lengths, (uint)total_typelib_value_count * sizeof(uint),
                         &names, (uint) (n_length+int_length),
                         &comment_pos, (uint) com_length,
                         &vcol_screen_pos, vcol_screen_length,
@@ -2321,10 +2334,13 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
   }
 
   field_ptr= share->field;
-  table_check_constraints= share->check_constraints;
+  interval_array_end= interval_array + total_typelib_value_count;
+  table_check_constr= share->check_constraints;
   read_length=(uint) (share->fields * field_pack_length +
 		      pos+ (uint) (n_length+int_length+com_length+
 		                   vcol_screen_length));
+  if (disk_buff + read_length > frm_image_end)
+    goto err;
   strpos= disk_buff+pos;
 
   if (!interval_count)
@@ -2338,21 +2354,24 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
          com_length);
   memcpy(vcol_screen_pos, disk_buff+read_length-vcol_screen_length, 
          vcol_screen_length);
+  vcol_screen_end= vcol_screen_pos + vcol_screen_length;
 
-  if (fix_type_pointers(&interval_array, &typelib_value_lengths,
-                        &share->fieldnames, 1, names, n_length) ||
+  if (fix_type_pointers(&interval_array, interval_array_end,
+                        &typelib_value_lengths, &share->fieldnames, 1, names,
+                        n_length) ||
       share->fieldnames.count != share->fields)
     goto err;
 
-  if (fix_type_pointers(&interval_array, &typelib_value_lengths,
-                        share->intervals, interval_count,
-                        names + n_length, int_length))
+  if (fix_type_pointers(&interval_array, interval_array_end,
+                        &typelib_value_lengths, share->intervals,
+                        interval_count, names + n_length, int_length))
     goto err;
 
-  if (keynames.length &&
-      (fix_type_pointers(&interval_array, &typelib_value_lengths,
-                         &share->keynames, 1, keynames.str, keynames.length) ||
-      share->keynames.count != keys))
+  if ((keynames.length &&
+       fix_type_pointers(&interval_array, interval_array_end,
+                          &typelib_value_lengths, &share->keynames, 1,
+                          keynames.str, keynames.length)) ||
+      share->keynames.count != keys)
     goto err;
 
   /* Allocate handler */
@@ -2376,14 +2395,12 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
     */
     share->null_bytes= (share->null_fields + null_bit_pos + 7) / 8;
   }
-#ifndef WE_WANT_TO_SUPPORT_VERY_OLD_FRM_FILES
   else
   {
     share->null_bytes= (share->null_fields+7)/8;
     null_flags= null_pos= record + 1 + share->reclength - share->null_bytes;
     null_bit_pos= 0;
   }
-#endif
 
   use_hash= share->fields >= MAX_FIELDS_BEFORE_HASH;
   if (use_hash)
@@ -2404,7 +2421,7 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
     mysql57_vcol_null_bit_pos= null_bit_pos;
     mysql57_calculate_null_position(share, &mysql57_vcol_null_pos,
                                     &mysql57_vcol_null_bit_pos,
-                                    strpos, vcol_screen_pos);
+                                    strpos, vcol_screen_pos, vcol_screen_end);
   }
 
   /* Set system versioning information. */
@@ -2453,20 +2470,22 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
 
   if (extra2.without_overlaps.str)
   {
-    if (extra2.application_period.str == NULL)
+    if (extra2.application_period.str == NULL ||
+        extra2.without_overlaps.length < frm_keyno_size)
       goto err;
     const uchar *key_pos= extra2.without_overlaps.str;
     period.unique_keys= read_frm_keyno(key_pos);
+    if (period.unique_keys > keys ||
+        extra2.without_overlaps.length != (period.unique_keys+1)*frm_keyno_size)
+      goto err;
     for (uint k= 0; k < period.unique_keys; k++)
     {
       key_pos+= frm_keyno_size;
       uint key_nr= read_frm_keyno(key_pos);
+      if (key_nr >= keys)
+        goto err;
       key_info[key_nr].without_overlaps= true;
     }
-
-    if ((period.unique_keys + 1) * frm_keyno_size
-        != extra2.without_overlaps.length)
-      goto err;
   }
 
   if (extra2.field_data_type_info.length &&
@@ -2500,6 +2519,9 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
 	comment.str=    (char*) comment_pos;
 	comment.length= comment_length;
 	comment_pos+=   comment_length;
+        if (com_length < comment_length)
+          goto err;
+        com_length-= comment_length;
       }
 
       if (strpos[13] == MYSQL_TYPE_VIRTUAL &&
@@ -2512,7 +2534,8 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
         */
         uint vcol_info_length= (uint) strpos[12];
 
-        if (!vcol_info_length) // Expect non-null expression
+        if (vcol_info_length < 4 ||
+            vcol_screen_pos + vcol_info_length > vcol_screen_end)
           goto err;
 
         attr.frm_unpack_basic(strpos);
@@ -2613,15 +2636,17 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
           byte 4        = stored_in_db
           byte 5..      = expr
         */
-        if ((uint)(vcol_screen_pos)[0] != 1)
+        if (vcol_screen_pos + MYSQL57_GCOL_HEADER_SIZE > vcol_screen_end ||
+            vcol_screen_pos[0] != 1)
           goto err;
         vcol_info= new (&share->mem_root) Virtual_column_info();
         uint vcol_info_length= uint2korr(vcol_screen_pos + 1);
-        if (!vcol_info_length) // Expect non-empty expression
-          goto err;
         vcol_info->set_vcol_type(vcol_screen_pos[3] ? VCOL_GENERATED_STORED : VCOL_GENERATED_VIRTUAL);
         vcol_info->utf8= 0;
         vcol_screen_pos+= vcol_info_length + MYSQL57_GCOL_HEADER_SIZE;;
+        if (!vcol_info_length ||                // Expect non-empty expression
+            vcol_screen_pos > vcol_screen_end)
+          goto err;
         share->virtual_fields++;
       }
     }
@@ -2678,17 +2703,28 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
       attr.pack_flag&= ~FIELDFLAG_LONG_DECIMAL;
     }
 
-    if (interval_nr && attr.charset->mbminlen > 1 &&
-        !interval_unescaped[interval_nr - 1])
+    if (interval_nr > interval_count)
+      goto err;
+
+    if (interval_nr && (attr.charset->mbminlen > 1 ||
+                        (attr.pack_flag & FIELDFLAG_FRM_HEX_ENCODED_TYPELIB)))
     {
       /*
-        Unescape UCS2/UTF16/UTF32 intervals from HEX notation.
-        Note, ENUM/SET columns with equal value list share a single
-        copy of TYPELIB. Unescape every TYPELIB only once.
+        This flag is used only in FRM and is mangled with other flags.
+        Unset it to avoid unexpected bit combinations in the rest of the code.
       */
-      TYPELIB *interval= share->intervals + interval_nr - 1;
-      unhex_type2(interval);
-      interval_unescaped[interval_nr - 1]= true;
+      attr.pack_flag&= ~FIELDFLAG_FRM_HEX_ENCODED_TYPELIB;
+      if (!interval_unescaped[interval_nr - 1])
+      {
+        /*
+          Decode the interval from the HEX notation.
+          Note, ENUM/SET columns with equal value lists share a single
+          copy of TYPELIB. Unescape every TYPELIB only once.
+        */
+        TYPELIB *interval= share->intervals + interval_nr - 1;
+        unhex_type2(interval);
+        interval_unescaped[interval_nr - 1]= true;
+      }
     }
 
 #ifndef TO_BE_DELETED_ON_PRODUCTION
@@ -2770,6 +2806,52 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
       attr.make_field(share, &share->mem_root, &addr, handler, &name, flags);
     if (!reg_field)				// Not supported field type
       goto err;
+
+    /*
+      Verify that fields follow one another in the record without overlaps.
+      That is the next field starts where the previous field ended.
+      Virtual fields complicate the check. Stored fields follow each other in
+      the record order, virtual fields also follow each in the record order
+      but they're always at the end of the record, and can be interleaved
+      with normal fields in the table.
+
+      We detect this dynamically - as long as the next field starts where the
+      previous ended, assume they're normal fields. When the next field starts
+      with a gap - it's the first virtual (and the future virtual fields must
+      follow that field). If the next field starts before the previous - it
+      means the table started from virtual fields and this is the first stored
+      field. Either ("gap" or "before") can happen only once.
+    */
+    if (!next_stored)                       // first field, i == 0
+    {
+      first_stored= reg_field->ptr;
+      next_stored= first_stored + reg_field->pack_length_in_rec();
+    }
+    else if (reg_field->ptr == next_stored) // next stored field
+      next_stored+= reg_field->pack_length_in_rec();
+    else if (reg_field->ptr > next_stored)  // virtual
+    {
+      if (next_virtual)
+      {
+        if (reg_field->ptr != next_virtual)
+          goto err;
+        next_virtual+= reg_field->pack_length_in_rec();
+      }
+      else
+      {
+        first_virtual= reg_field->ptr;
+        next_virtual= first_virtual + reg_field->pack_length_in_rec();
+      }
+    }
+    else // reg_field < next_stored. can happen if the i=0 field was virtual
+    {
+      if (next_virtual)
+        goto err;
+      first_virtual= first_stored;
+      next_virtual= next_stored;
+      first_stored= reg_field->ptr;
+      next_stored= first_stored + reg_field->pack_length_in_rec();
+    }
 
     if (attr.unireg_check == Field::TIMESTAMP_DNUN_FIELD ||
         attr.unireg_check == Field::TIMESTAMP_DN_FIELD)
@@ -2853,7 +2935,8 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
     /* We want to store the value for the last bits */
     swap_variables(uchar*, null_pos, mysql57_vcol_null_pos);
     swap_variables(uint, null_bit_pos, mysql57_vcol_null_bit_pos);
-    DBUG_ASSERT((null_pos + (null_bit_pos + 7) / 8) <= share->field[0]->ptr);
+    if ((null_pos + (null_bit_pos + 7) / 8) > share->field[0]->ptr)
+      goto err;
   }
 
   share->primary_key= MAX_KEY;
@@ -2883,6 +2966,9 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
         hash_keypart->fieldnr= hash_field_used_no + 1;
         hash_field= share->field[hash_field_used_no];
         hash_field->flags|= LONG_UNIQUE_HASH_FIELD;//Used in parse_vcol_defs
+        if (hash_field->invisible != INVISIBLE_FULL ||
+            hash_field->pack_length() != HA_HASH_FIELD_LENGTH)
+          goto err;
         keyinfo->flags|= HA_NOSAME;
         share->virtual_fields++;
         share->stored_fields--;
@@ -2910,7 +2996,8 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
       key_part= keyinfo->key_part;
       for (i=0 ; i < keyinfo->user_defined_key_parts ;i++)
       {
-        DBUG_ASSERT(key_part[i].fieldnr > 0);
+        if (key_part[i].fieldnr <= 0 || key_part[i].fieldnr > share->fields)
+          goto err;
         // Table field corresponding to the i'th key part.
         Field *table_field= share->field[key_part[i].fieldnr - 1];
 
@@ -3025,6 +3112,8 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
         for (i= 0; i < first_key_parts; i++)
         {
           uint fieldnr= keyinfo[0].key_part[i].fieldnr;
+          if (fieldnr <= 0 || fieldnr > share->fields)
+            goto err;
           if (share->field[fieldnr-1]->key_length() !=
               keyinfo[0].key_part[i].length)
           {
@@ -3077,6 +3166,8 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
         {
           uint length_bytes= 0;
           uint fieldnr= keyinfo->key_part[i].fieldnr;
+          if (fieldnr <= 0 || fieldnr > share->fields)
+            goto err;
           field= share->field[fieldnr-1];
 
           if (field->null_ptr)
@@ -3157,7 +3248,7 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
                                         share->default_values,
                                         (uint) key_part->offset,
                                         (uint) key_part->length);
-	if (!key_part->fieldnr)
+	if (key_part->fieldnr <= 0 || key_part->fieldnr > share->fields)
           goto err;
 
         field= key_part->field= share->field[key_part->fieldnr-1];
@@ -3319,7 +3410,7 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
       DBUG_ASSERT(share->primary_key == MAX_KEY);
     }
   }
-  if (new_field_pack_flag <= 1)
+  if (new_field_pack_flag <= 1 && share->null_fields)
   {
     /* Old file format with default as not null */
     uint null_length= (share->null_fields+7)/8;
@@ -3332,8 +3423,6 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
   /* Handle virtual expressions */
   if (vcol_screen_length && share->frm_version >= FRM_VER_EXPRESSSIONS)
   {
-    uchar *vcol_screen_end= vcol_screen_pos + vcol_screen_length;
-
     /* Skip header */
     vcol_screen_pos+= FRM_VCOL_NEW_BASE_SIZE;
     share->vcol_defs.str+= FRM_VCOL_NEW_BASE_SIZE;
@@ -3346,6 +3435,9 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
     while (vcol_screen_pos < vcol_screen_end)
     {
       Virtual_column_info *vcol_info;
+      if (vcol_screen_end - vcol_screen_pos < FRM_VCOL_NEW_HEADER_SIZE)
+        goto err;
+
       uint type=         (uint) vcol_screen_pos[0];
       uint field_nr=     uint2korr(vcol_screen_pos+1);
       uint expr_length=  uint2korr(vcol_screen_pos+3);
@@ -3358,17 +3450,21 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
 
       if (field_nr != UINT_MAX16)
       {
-        DBUG_ASSERT(field_nr < share->fields);
+        if (field_nr >= share->fields)
+          goto err;
         reg_field= share->field[field_nr];
       }
       else
       {
         reg_field= 0;
-        DBUG_ASSERT(name_length);
+        if (!name_length || type != VCOL_CHECK_TABLE)
+          goto err;
       }
 
       vcol_screen_pos+= FRM_VCOL_NEW_HEADER_SIZE;
       vcol_info->set_vcol_type((enum_vcol_info_type) type);
+      if ((uint)(vcol_screen_end-vcol_screen_pos) < name_length+expr_length)
+        goto err;
       if (name_length)
       {
         vcol_info->name.str= strmake_root(&share->mem_root,
@@ -3382,7 +3478,8 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
       switch (type) {
       case VCOL_GENERATED_VIRTUAL:
       {
-        uint recpos;
+        if (reg_field->vcol_info)
+          goto err;
         reg_field->vcol_info= vcol_info;
         share->virtual_fields++;
         share->stored_fields--;
@@ -3391,35 +3488,41 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
         if (reg_field->flags & PART_KEY_FLAG)
           vcol_info->set_vcol_type(VCOL_GENERATED_VIRTUAL_INDEXED);
         /* Correct stored_rec_length as non stored fields are last */
-        recpos= (uint) (reg_field->ptr - record);
+        uint recpos= (uint) (reg_field->ptr - record);
         if (share->stored_rec_length >= recpos)
           share->stored_rec_length= recpos-1;
         break;
       }
       case VCOL_GENERATED_STORED:
-        DBUG_ASSERT(!reg_field->vcol_info);
+        if (reg_field->vcol_info)
+          goto err;
         reg_field->vcol_info= vcol_info;
         share->virtual_fields++;
         break;
       case VCOL_DEFAULT:
-        DBUG_ASSERT(!reg_field->default_value);
+        if (reg_field->default_value)
+          goto err;
         reg_field->default_value=    vcol_info;
         share->default_expressions++;
         break;
       case VCOL_CHECK_FIELD:
-        DBUG_ASSERT(!reg_field->check_constraint);
+        if (reg_field->check_constraint)
+          goto err;
         reg_field->check_constraint= vcol_info;
         share->field_check_constraints++;
         break;
       case VCOL_CHECK_TABLE:
-        *(table_check_constraints++)= vcol_info;
+        if ((uint)(table_check_constr - share->check_constraints) >=
+            share->table_check_constraints)
+          goto err;
+        *(table_check_constr++)= vcol_info;
         break;
       }
     }
   }
-  DBUG_ASSERT((uint) (table_check_constraints - share->check_constraints) ==
-              (uint) (share->table_check_constraints -
-                      share->field_check_constraints));
+  if (table_check_constr - share->check_constraints !=
+      (int)share->table_check_constraints - (int)share->field_check_constraints)
+    goto err;
 
   if (options.str)
   {
@@ -3480,6 +3583,19 @@ int TABLE_SHARE::init_from_binary_frm_image(THD *thd, bool write,
   share->null_bytes_for_compare= null_bits_are_used ? share->null_bytes : 0;
   share->can_cmp_whole_record= (share->blob_fields == 0 &&
                                 share->varchar_fields == 0);
+
+  data_start= share->default_values;
+  data_end= data_start + share->reclength;
+  if (share->null_field_first)
+    data_start+= share->null_bytes;
+  else
+    data_end-= share->null_bytes;
+
+  if (data_end < data_start ||
+      (first_virtual && first_virtual != next_stored) ||
+      first_stored < data_start ||
+      (next_virtual ? next_virtual : next_stored) > data_end)
+    goto err;
 
   share->column_bitmap_size= bitmap_buffer_size(share->fields);
 
@@ -3571,7 +3687,6 @@ void TABLE_SHARE::update_optimizer_costs(handlerton *hton)
   else
   {
     bzero(&optimizer_costs, sizeof(optimizer_costs));
-    MEM_UNDEFINED(&optimizer_costs, sizeof(optimizer_costs));
   }
 }
 
@@ -3823,28 +3938,6 @@ bool Virtual_column_info::cleanup_session_expr()
 }
 
 
-bool
-Virtual_column_info::is_equivalent(THD *thd, TABLE_SHARE *share, TABLE_SHARE *vcol_share,
-                                  const Virtual_column_info* vcol, bool &error) const
-{
-  error= true;
-  Item *cmp_expr= vcol->expr->build_clone(thd);
-  if (!cmp_expr)
-    return false;
-  Item::func_processor_rename_table param;
-  param.old_db=    Lex_ident_db(vcol_share->db);
-  param.old_table= Lex_ident_table(vcol_share->table_name);
-  param.new_db=    Lex_ident_db(share->db);
-  param.new_table= Lex_ident_table(share->table_name);
-  cmp_expr->walk(&Item::rename_table_processor, 1, &param);
-
-  error= false;
-  return type_handler()  == vcol->type_handler()
-      && is_stored() == vcol->is_stored()
-      && expr->eq(cmp_expr, true);
-}
-
-
 class Vcol_expr_context
 {
   bool inited;
@@ -3883,6 +3976,7 @@ bool Vcol_expr_context::init()
   thd->set_n_backup_active_arena(table->expr_arena, &backup_arena);
   thd->stmt_arena= thd;
 
+  table->map= 1;
   inited= true;
   return false;
 }
@@ -3896,6 +3990,19 @@ Vcol_expr_context::~Vcol_expr_context()
   thd->restore_active_arena(table->expr_arena, &backup_arena);
   thd->variables.sql_mode= save_sql_mode;
   thd->stmt_arena= stmt_arena;
+}
+
+
+bool TABLE::check_sequence_privileges(THD *thd)
+{
+  if (internal_tables)
+    for (Field **fp= field; *fp; fp++)
+    {
+      Virtual_column_info *vcol= (*fp)->default_value;
+      if (vcol && vcol->check_access(thd))
+        return 1;
+    }
+  return 0;
 }
 
 
@@ -4035,6 +4142,13 @@ bool Virtual_column_info::fix_and_check_expr(THD *thd, TABLE *table)
 }
 
 
+bool Virtual_column_info::check_access(THD *thd)
+{
+  return flags & VCOL_NEXTVAL &&
+         expr->walk(&Item::check_sequence_privileges, 0, thd);
+}
+
+
 /*
   @brief
     Unpack the definition of a virtual column from its linear representation
@@ -4053,7 +4167,7 @@ bool Virtual_column_info::fix_and_check_expr(THD *thd, TABLE *table)
     table 'table' and parses it, building an item object for it. The
     pointer to this item is placed into in a Virtual_column_info object
     that is created. After this the function performs
-    semantic analysis of the item by calling the the function
+    semantic analysis of the item by calling the function
     fix_and_check_vcol_expr().  Since the defining expression is part of the table
     definition the item for it is created in table->memroot within the
     special arena TABLE::expr_arena or in the thd memroot for INSERT DELAYED
@@ -4077,6 +4191,7 @@ unpack_vcol_info_from_frm(THD *thd, TABLE *table,
   LEX *old_lex= thd->lex;
   LEX lex;
   bool error;
+  TABLE_LIST *sequence, *last;
   DBUG_ENTER("unpack_vcol_info_from_frm");
 
   DBUG_ASSERT(vcol->expr == NULL);
@@ -4094,11 +4209,12 @@ unpack_vcol_info_from_frm(THD *thd, TABLE *table,
   if (unlikely(error))
     goto end;
 
-  if (lex.current_select->table_list.first[0].next_global)
+  if ((sequence= lex.current_select->table_list.first[0].next_global))
   {
-    /* We are using NEXT VALUE FOR sequence. Remember table name for open */
-    TABLE_LIST *sequence= lex.current_select->table_list.first[0].next_global;
-    sequence->next_global= table->internal_tables;
+    /* We are using NEXT VALUE FOR sequence. Remember table for open */
+    for (last= sequence ; last->next_global ; last= last->next_global)
+      ;
+    last->next_global= table->internal_tables;
     table->internal_tables= sequence;
   }
 
@@ -4982,19 +5098,20 @@ void open_table_error(TABLE_SHARE *share, enum open_frm_error error,
 } /* open_table_error */
 
 
-	/*
-	** fix a str_type to a array type
-	** typeparts separated with some char. differents types are separated
-	** with a '\0'
-	*/
+/*
+  fix a str_type to a array type
+  typeparts separated with some char. differents types are separated
+  with a '\0'
+*/
 
 static bool
-fix_type_pointers(const char ***typelib_value_names,
+fix_type_pointers(const char ***typelib_value_names, const char **names_end,
                   uint **typelib_value_lengths,
                   TYPELIB *point_to_type, uint types,
                   char *ptr, size_t length)
 {
   const char *end= ptr + length;
+  names_end--; // simplify the check below, reserve place for 0 at the end
 
   while (types--)
   {
@@ -5026,7 +5143,7 @@ fix_type_pointers(const char ***typelib_value_names,
       {
         // Now scan the next value+sep pair
         char *vend= (char*) memchr(ptr, sep, end - ptr);
-        if (!vend)
+        if (!vend || *typelib_value_names >= names_end)
           return true;            // Bad format
         *((*typelib_value_names)++)= ptr;
         *((*typelib_value_lengths)++)= (uint) (vend - ptr);
@@ -5115,7 +5232,7 @@ static field_index_t find_field(Field **fields, uchar *record, uint start,
     May fail with some multibyte charsets though.
 */
 
-void append_unescaped(String *res, const char *pos, size_t length)
+void append_unescaped(String *res, const char *pos, size_t length, bool in_comment)
 {
   const char *end= pos+length;
   res->append('\'');
@@ -5143,6 +5260,14 @@ void append_unescaped(String *res, const char *pos, size_t length)
       res->append('\'');		/* Because of the sql syntax */
       res->append('\'');
       break;
+    case '*':
+      if (in_comment && pos + 1 < end && pos[1] == '/')
+      {
+        res->append('*');
+        res->append('\\');
+        break;
+      }
+      /* fallthrough */
     default:
       res->append(*pos);
       break;
@@ -5371,6 +5496,7 @@ bool Lex_ident_fs::check_body(const char *name, size_t length,
   // name length in symbols
   size_t char_length= 0;
   const char *end= name + length;
+  bool valid_filename= true;
 
   if (name[length-1]==' ')
     return 1;
@@ -5381,11 +5507,27 @@ bool Lex_ident_fs::check_body(const char *name, size_t length,
     if (len)
     {
       name+= len;
+      valid_filename= 0;
       continue;
     }
-    if (disallow_path_chars &&
-        (*name == '/' || *name == '\\' || *name == '~' || *name == FN_EXTCHAR))
-      return 1;
+    if (disallow_path_chars)
+    {
+      if (*name == '/' || *name == '\\' || *name == '~' || *name == FN_EXTCHAR)
+        return 1;
+      my_wc_t wc;
+      if (valid_filename)
+      {
+        int flen= my_charset_filename.mb_wc(&wc, (const uchar*)name,
+                                             (const uchar*)end);
+        if (flen > 0)
+        {
+          name+= flen;
+          continue;
+        }
+        else
+          valid_filename= false;
+      }
+    }
     /*
       We don't allow zero byte in table/schema names:
       - Some code still uses NULL-terminated strings.
@@ -5403,6 +5545,8 @@ bool Lex_ident_fs::check_body(const char *name, size_t length,
       return 1;
     name++;
   }
+  if (disallow_path_chars && valid_filename)
+    return 1; /* #mysql50# prefix is not allowed on correctly encoded names */
   return char_length > NAME_CHAR_LEN;
 }
 
@@ -5443,9 +5587,10 @@ bool Lex_ident_db::check_name_with_error(const LEX_CSTRING &str)
 }
 
 
-bool check_column_name(const char *name)
+bool check_column_name(const Lex_cstring &ident)
 {
   // name length in symbols
+  const char *name= ident.str, *end= ident.str + ident.length;
   size_t name_length= 0;
   bool last_char_is_space= TRUE;
 
@@ -5455,9 +5600,7 @@ bool check_column_name(const char *name)
     last_char_is_space= my_isspace(system_charset_info, *name);
     if (system_charset_info->use_mb())
     {
-      int len=my_ismbchar(system_charset_info, name, 
-                          name+system_charset_info->mbmaxlen);
-      if (len)
+      if (int len= my_ismbchar(system_charset_info, name,  end))
       {
         name += len;
         name_length++;
@@ -5474,12 +5617,6 @@ bool check_column_name(const char *name)
   }
   /* Error if empty or too long column name */
   return last_char_is_space || (name_length > NAME_CHAR_LEN);
-}
-
-
-bool check_period_name(const char *name)
-{
-  return check_column_name(name);
 }
 
 
@@ -5587,8 +5724,8 @@ Table_check_intact::check(TABLE *table, const TABLE_FIELD_DEF *table_def)
         the new table definition is backward compatible with the
         original one.
        */
-      if (strncmp(sql_type.c_ptr_safe(), field_def->type.str,
-                  field_def->type.length - 1))
+      size_t type_len= field_def->type.length & ~CAN_BE_NULL;
+      if (strncmp(sql_type.c_ptr_safe(), field_def->type.str, type_len - 1))
       {
         report_error(0, "Incorrect definition of table %s.%s: "
                      "expected column '%s' at position %d to have type "
@@ -5619,6 +5756,16 @@ Table_check_intact::check(TABLE *table, const TABLE_FIELD_DEF *table_def)
                      table->alias.c_ptr(),
                      field_def->name.str, i, field_def->cset.str,
                      field->charset()->cs_name.str);
+        error= TRUE;
+      }
+      bool col_can_be_null= field_def->type.length & CAN_BE_NULL;
+      if (col_can_be_null != field->real_maybe_null())
+      {
+        report_error(0, "Incorrect definition of table %s.%s: "
+                     "expected column '%s' at position %d to be %s.",
+                     table->s->db.str, table->alias.c_ptr(),
+                     field_def->name.str, i,
+                     col_can_be_null ? "nullable" : "NOT NULL");
         error= TRUE;
       }
     }
@@ -6097,7 +6244,7 @@ TABLE_LIST::TABLE_LIST(THD *thd,
 
   SYNOPSIS
     TABLE_LIST::calc_md5()
-    buffer	buffer for md5 writing
+    buffer	buffer for md5 writing, must be at least MD5_BUFF_LENGTH bytes
 */
 
 void  TABLE_LIST::calc_md5(char *buffer)
@@ -6105,12 +6252,12 @@ void  TABLE_LIST::calc_md5(char *buffer)
   uchar digest[16];
   compute_md5_hash(digest, select_stmt.str,
                    select_stmt.length);
-  sprintf(buffer,
-	    "%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x",
-	    digest[0], digest[1], digest[2], digest[3],
-	    digest[4], digest[5], digest[6], digest[7],
-	    digest[8], digest[9], digest[10], digest[11],
-	    digest[12], digest[13], digest[14], digest[15]);
+  snprintf(buffer, MD5_BUFF_LENGTH,
+	   "%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x",
+	   digest[0], digest[1], digest[2], digest[3],
+	   digest[4], digest[5], digest[6], digest[7],
+	   digest[8], digest[9], digest[10], digest[11],
+	   digest[12], digest[13], digest[14], digest[15]);
 }
 
 
@@ -6192,7 +6339,6 @@ allocate:
 
   while ((item= it++))
   {
-    DBUG_ASSERT(item->name.str && item->name.str[0]);
     transl[field_count].name.str=    thd->strmake(item->name.str, item->name.length);
     transl[field_count].name.length= item->name.length;
     transl[field_count++].item= item;
@@ -6491,9 +6637,9 @@ bool TABLE_LIST::prep_check_option(THD *thd, uint8 check_opt_type)
   @pre This method can be called only if there is an error.
 */
 
-void TABLE_LIST::hide_view_error(THD *thd)
+void TABLE_LIST::replace_view_error_with_generic(THD *thd)
 {
-  if ((thd->killed && !thd->is_error())|| thd->get_internal_handler())
+  if ((thd->killed && !thd->is_error()) || thd->get_internal_handler())
     return;
   /* Hide "Unknown column" or "Unknown function" error */
   DBUG_ASSERT(thd->is_error());
@@ -6658,6 +6804,8 @@ int TABLE::verify_constraints(bool ignore_failure)
           field_error.append('.');
         }
         field_error.append((*chk)->name);
+        if (ignore_failure)
+          in_use->clear_error();
         my_error(ER_CONSTRAINT_FAILED,
                  MYF(ignore_failure ? ME_WARNING : 0), field_error.c_ptr(),
                  s->db.str, s->table_name.str);
@@ -7721,7 +7869,7 @@ void TABLE::prepare_for_position()
   {
     mark_index_columns_for_read(s->primary_key);
     /* signal change */
-    file->column_bitmaps_signal();
+    file->column_bitmaps_signal(false);
   }
   DBUG_VOID_RETURN;
 }
@@ -7771,7 +7919,7 @@ void TABLE::restore_column_maps_after_keyread(MY_BITMAP *backup)
   DBUG_ENTER("TABLE::restore_column_maps_after_mark_index");
   file->ha_end_keyread();
   read_set= backup;
-  file->column_bitmaps_signal();
+  file->column_bitmaps_signal(false);
   DBUG_VOID_RETURN;
 }
 
@@ -7789,6 +7937,11 @@ static void do_mark_index_columns(TABLE *table, uint index,
       table->s->primary_key != MAX_KEY && table->s->primary_key != index)
     do_mark_index_columns(table, table->s->primary_key, bitmap, read);
 
+  if (table->versioned(VERS_TRX_ID))
+  {
+    table->vers_start_field()->register_field_in_read_map();
+    table->vers_end_field()->register_field_in_read_map();
+  }
 }
 /*
   mark columns used by key, but don't reset other fields
@@ -7825,7 +7978,7 @@ void TABLE::mark_auto_increment_column(bool is_insert)
     bitmap_set_bit(write_set, found_next_number_field->field_index);
   if (s->next_number_keypart)
     mark_index_columns_for_read(s->next_number_index);
-  file->column_bitmaps_signal();
+  file->column_bitmaps_signal(false);
 }
 
 
@@ -7900,7 +8053,7 @@ void TABLE::mark_columns_needed_for_delete()
 #endif
 
   if (need_signal)
-    file->column_bitmaps_signal();
+    file->column_bitmaps_signal(false);
 }
 
 
@@ -8017,7 +8170,7 @@ void TABLE::mark_columns_needed_for_update()
   }
   mark_columns_per_binlog_row_image();
   if (need_signal)
-    file->column_bitmaps_signal();
+    file->column_bitmaps_signal(true);
   DBUG_VOID_RETURN;
 }
 
@@ -8069,7 +8222,8 @@ void TABLE::mark_columns_needed_for_insert()
 }
 
 /*
-  Mark columns according the binlog row image option.
+  Mark columns according the binlog row image option
+  or mark virtual columns for slave.
 
   Columns to be written are stored in 'rpl_write_set'
 
@@ -8100,6 +8254,10 @@ void TABLE::mark_columns_needed_for_insert()
   the read_set at binlogging time (for those cases that
   we only want to log a PK and we needed other fields for
   execution).
+
+  If binlog row image is off on slave we mark virtual columns
+  for read as InnoDB requires correct field metadata which is set
+  by update_virtual_fields().
 */
 
 void TABLE::mark_columns_per_binlog_row_image()
@@ -8109,9 +8267,6 @@ void TABLE::mark_columns_per_binlog_row_image()
   DBUG_ASSERT(read_set->bitmap);
   DBUG_ASSERT(write_set->bitmap);
 
-  /* If not using row format */
-  rpl_write_set= write_set;
-
   /**
     If in RBR we may need to mark some extra columns,
     depending on the binlog-row-image command line argument.
@@ -8119,6 +8274,19 @@ void TABLE::mark_columns_per_binlog_row_image()
   if (file->row_logging &&
       !ha_check_storage_engine_flag(s->db_type(), HTON_NO_BINLOG_ROW_OPT))
   {
+#ifdef WITH_WSREP
+    /**
+     The marking of all columns will prevent update/set column values for the
+     sequence table. For the sequence table column bitmap sent from master is
+     used.
+    */
+    if (WSREP(thd) && wsrep_thd_is_applying(thd) &&
+        s->sequence && s->primary_key >= MAX_KEY)
+    {
+      DBUG_VOID_RETURN;
+    }
+#endif /* WITH_WSREP */
+
     /* if there is no PK, then mark all columns for the BI. */
     if (s->primary_key >= MAX_KEY)
     {
@@ -8190,7 +8358,13 @@ void TABLE::mark_columns_per_binlog_row_image()
         DBUG_ASSERT(FALSE);
       }
     }
-    file->column_bitmaps_signal();
+    file->column_bitmaps_signal(false);
+  }
+  else
+  {
+    /* If not using row format */
+    rpl_write_set= write_set;
+    file->column_bitmaps_signal(false);
   }
 
   DBUG_VOID_RETURN;
@@ -8226,8 +8400,7 @@ void TABLE::mark_columns_per_binlog_row_image()
     be added to read_set either.
 */
 
-bool TABLE::mark_virtual_columns_for_write(bool insert_fl
-                                           __attribute__((unused)))
+bool TABLE::mark_virtual_columns_for_write(bool insert_fl)
 {
   Field **vfield_ptr, *tmp_vfield;
   bool bitmap_updated= false;
@@ -8242,13 +8415,33 @@ bool TABLE::mark_virtual_columns_for_write(bool insert_fl
              (tmp_vfield->flags & (PART_KEY_FLAG | FIELD_IN_PART_FUNC_FLAG |
                                    PART_INDIRECT_KEY_FLAG)))
     {
-      bitmap_set_bit(write_set, tmp_vfield->field_index);
-      mark_virtual_column_with_deps(tmp_vfield);
-      bitmap_updated= true;
+      if (insert_fl)
+      {
+        bitmap_set_bit(write_set, tmp_vfield->field_index);
+        mark_virtual_column_with_deps(tmp_vfield);
+        bitmap_updated= true;
+      }
+      else
+      {
+        MY_BITMAP *save_read_set= read_set;
+        Item *vcol_item= tmp_vfield->vcol_info->expr;
+        DBUG_ASSERT(vcol_item);
+        bitmap_clear_all(&tmp_set);
+        read_set= &tmp_set;
+        vcol_item->walk(&Item::register_field_in_read_map, 1, 0);
+        read_set= save_read_set;
+        if (bitmap_is_overlapping(&tmp_set, write_set))
+        {
+          bitmap_set_bit(write_set, tmp_vfield->field_index);
+          bitmap_set_bit(read_set, tmp_vfield->field_index);
+          bitmap_union(read_set, &tmp_set);
+          bitmap_updated= true;
+        }
+      }
     }
   }
   if (bitmap_updated)
-    file->column_bitmaps_signal();
+    file->column_bitmaps_signal(false);
   DBUG_RETURN(bitmap_updated);
 }
 
@@ -8656,7 +8849,7 @@ bool TABLE::add_tmp_key(uint key, uint key_parts,
   uint i;
   bool key_start= TRUE;
 
-  keyinfo->name.length= sprintf(buf, "key%i", key);
+  keyinfo->name.length= snprintf(buf, sizeof(buf), "key%i", key);
 
   if (!multi_alloc_root(&mem_root,
                         &key_part_info, sizeof(KEY_PART_INFO)*key_parts,
@@ -8680,6 +8873,8 @@ bool TABLE::add_tmp_key(uint key, uint key_parts,
   bzero(keyinfo->rec_per_key, sizeof(ulong)*key_parts);
   keyinfo->read_stats= NULL;
   keyinfo->collected_stats= NULL;
+  keyinfo->all_nulls_key_parts= 0;
+  keyinfo->stat_storage_length= 0;
 
   for (i= 0; i < key_parts; i++)
   {
@@ -8877,6 +9072,7 @@ void TABLE_LIST::reinit_before_use(THD *thd)
          parent_embedding->nested_join->join_list.head() == embedded);
 
   mdl_request.ticket= NULL;
+  derived_result= NULL;
 }
 
 
@@ -9304,7 +9500,7 @@ int TABLE::update_virtual_fields(handler *h, enum_vcol_update_mode update_mode)
       /* Read indexed fields that was not updated in VCOL_UPDATE_FOR_READ */
       update= (!vcol_info->is_stored() &&
                (vf->flags & (PART_KEY_FLAG | PART_INDIRECT_KEY_FLAG)) &&
-               !bitmap_is_set(read_set, vf->field_index));
+               bitmap_is_set(read_set, vf->field_index));
       swap_values= 1;
       break;
     }
@@ -10204,37 +10400,6 @@ int TABLE_LIST::fetch_number_of_rows()
   return error;
 }
 
-/*
-  Procedure of keys generation for result tables of materialized derived
-  tables/views.
-
-  A key is generated for each equi-join pair derived table-another table.
-  Each generated key consists of fields of derived table used in equi-join.
-  Example:
-
-    SELECT * FROM (SELECT * FROM t1 GROUP BY 1) tt JOIN
-                  t1 ON tt.f1=t1.f3 and tt.f2.=t1.f4;
-  In this case for the derived table tt one key will be generated. It will
-  consist of two parts f1 and f2.
-  Example:
-
-    SELECT * FROM (SELECT * FROM t1 GROUP BY 1) tt JOIN
-                  t1 ON tt.f1=t1.f3 JOIN
-                  t2 ON tt.f2=t2.f4;
-  In this case for the derived table tt two keys will be generated.
-  One key over f1 field, and another key over f2 field.
-  Currently optimizer may choose to use only one such key, thus the second
-  one will be dropped after range optimizer is finished.
-  See also JOIN::drop_unused_derived_keys function.
-  Example:
-
-    SELECT * FROM (SELECT * FROM t1 GROUP BY 1) tt JOIN
-                  t1 ON tt.f1=a_function(t1.f3);
-  In this case for the derived table tt one key will be generated. It will
-  consist of one field - f1.
-*/
-
-
 
 /*
   @brief
@@ -10446,12 +10611,68 @@ uint TABLE_SHARE::actual_n_key_parts(THD *thd)
 }  
 
 
-double KEY::actual_rec_per_key(uint i) const
+/**
+  Get records-per-key estimate for an index prefix.
+
+  Returns average number of records per key value for the given index prefix.
+  Prefers engine-independent statistics (EITS) if available and falls back
+  to engine-dependent statistics otherwise.
+
+  @param last_key_part_in_prefix  Index of the last key part
+                                  in the prefix (0-based)
+
+  @return  Estimated records per key value:
+           - 0.0 if no statistics available
+           - avg_frequency from EITS if available
+           - rec_per_key from engine statistics if EITS is not available
+*/
+double KEY::actual_rec_per_key(uint last_key_part_in_prefix) const
 { 
-  if (rec_per_key == 0)
-    return 0;
-  return (is_statistics_from_stat_tables ?
-          read_stats->get_avg_frequency(i) : (double) rec_per_key[i]);
+  if (is_statistics_from_stat_tables)
+  {
+    // Use engine-independent statistics (EITS)
+    return read_stats->get_avg_frequency(last_key_part_in_prefix);
+  }
+  // Fall back to engine-dependent statistics if EITS is not available
+  return rec_per_key ? (double) rec_per_key[last_key_part_in_prefix] : 0.0;
+}
+
+
+/**
+  Get records-per-key estimate for an index prefix with NULL-aware optimization.
+
+  Returns average number of records per key value for the given index prefix.
+  When EITS statistics show avg_frequency == 0 (typically all NULL values) and
+  the query uses NULL-rejecting conditions (e.g., =), returns 1.0 to indicate
+  high selectivity since NULL = NULL never matches.
+
+  @param last_key_part_in_prefix  Index of the last key part
+                                  in the prefix (0-based)
+  @param notnull_part  Bitmap indicating which key parts have NULL-rejecting
+                       conditions (bit N set means key part N uses =, not <=>)
+
+  @return  Estimated records per key value:
+           - 0.0 if no statistics available
+           - avg_frequency from EITS if available
+           - 1.0 if all values are NULL with NULL-rejecting condition
+           - rec_per_key from engine statistics if EITS is not available
+*/
+double KEY::rec_per_key_null_aware(uint last_key_part_in_prefix,
+                                   key_part_map notnull_part) const
+{
+  if (notnull_part & all_nulls_key_parts)
+  {
+    /*
+      For NULL-rejecting conditions like `t1.key_col = t2.col`, we know
+      there will be no matches (since NULL = NULL is never true).
+      If at least one NULL-rejecting condition is present, and all
+      corresponding key part values are NULL, return number of records 1.0
+      (highly selective), indicating no expected matches.
+    */
+    return 1.0;
+  }
+
+  return actual_rec_per_key(last_key_part_in_prefix);
 }
 
 /*
@@ -10850,8 +11071,8 @@ bool vers_select_conds_t::check_units(THD *thd)
 {
   DBUG_ASSERT(type != SYSTEM_TIME_UNSPECIFIED);
   DBUG_ASSERT(start.item);
-  return start.check_unit(thd) ||
-         end.check_unit(thd);
+  return start.check_unit(thd, this) ||
+         end.check_unit(thd, this);
 }
 
 bool vers_select_conds_t::eq(const vers_select_conds_t &conds) const
@@ -10877,7 +11098,7 @@ bool vers_select_conds_t::eq(const vers_select_conds_t &conds) const
 }
 
 
-bool Vers_history_point::check_unit(THD *thd)
+bool Vers_history_point::check_unit(THD *thd, vers_select_conds_t *vers_conds)
 {
   if (!item)
     return false;
@@ -10887,6 +11108,9 @@ bool Vers_history_point::check_unit(THD *thd)
              item->full_name(), "FOR SYSTEM_TIME");
     return true;
   }
+  else if (item->with_param())
+    vers_conds->has_param= true;
+
   if (item->fix_fields_if_needed(thd, &item))
     return true;
   const Type_handler *t= item->this_item()->real_type_handler();
@@ -11019,4 +11243,18 @@ void TABLE::mark_table_for_reopen()
   THD *thd= in_use;
   DBUG_ASSERT(thd);
   thd->locked_tables_list.mark_table_for_reopen(this);
+}
+
+/*
+  @brief
+    Estimate how much space is required to store one index tuple
+*/
+size_t TABLE::key_storage_length(uint index)
+{
+  /* Use storage engine's statistics if it is available */
+  if (TEST_NEW_MODE_FLAG(in_use, NEW_MODE_FIX_INDEX_LOOKUP_COST) &&
+      key_info[index].stat_storage_length)
+    return key_info[index].stat_storage_length;
+
+  return key_storage_length_from_ddl(index);
 }

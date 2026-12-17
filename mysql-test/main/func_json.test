@@ -26,10 +26,7 @@ select json_array(1);
 --disable_view_protocol
 select json_array(1, "text", false, null);
 
-#enable after fix MDEV-31554
---disable_cursor_protocol
 select json_array_append('["a", "b"]', '$', FALSE);
---enable_cursor_protocol
 --enable_view_protocol
 select json_array_append('{"k1":1, "k2":["a", "b"]}', '$.k2', 2);
 select json_array_append('["a", ["b", "c"], "d"]', '$[0]', 2);
@@ -78,7 +75,7 @@ select json_contains_path('{"key1":1, "key2":[2,3]}', "aLl", "$.key1", "$.key2")
 select json_contains_path('{ "a": true }', NULL, '$.a' ) as exp;
 select json_contains_path('{ "a": true }', 'all', NULL ) as exp;
 select json_contains_path('{"a":{"b":"c"}}', 'one', '$.a.*') as exp;
- 
+
 select json_extract('{"key1":"asd", "key2":[2,3]}', "$.key1") as exp;
 select json_extract('{"key1":"asd", "key2":[2,3]}', "$.keyX", "$.keyY") as exp;
 select json_extract('{"key1":"asd", "key2":[2,3]}', "$.key1", "$.key2") as exp;
@@ -208,7 +205,6 @@ drop table t2;
 --enable_cursor_protocol
 drop table t1;
 
-
 select json_object("a", json_object("b", "abcd"));
 #enable after fix MDEV-31554
 --disable_cursor_protocol
@@ -322,7 +318,6 @@ select json_object("a", repeat('a',1024),"b", repeat('a',1024)) as ex;
 set @@global.max_allowed_packet = @save_max_allowed_packet;
 set @@global.net_buffer_length = @save_net_buffer_length;
 --disconnect newconn
-
 
 #
 # MDEV-12262 Assertion `!null_value' failed in virtual bool Item::send on JSON_REMOVE.
@@ -597,7 +592,6 @@ SELECT
   CAST(JSON_EXTRACT('{"x":false}', '$.x') AS DOUBLE) AS cf,
   CAST(JSON_EXTRACT('{"x":false}', '$.x') AS DECIMAL) AS cd;
 
-
 --echo #
 --echo # MDEV-24585 Assertion `je->s.cs == nice_js->charset()' failed in json_nice.
 --echo #
@@ -619,9 +613,7 @@ SELECT json_object("a", json_compact(a), "b", json_compact(b))
   FROM (SELECT * FROM json_test) AS json_test_values;
 DROP TABLE json_test;
 
---echo #
 --echo # End of 10.2 tests
---echo #
 
 --echo #
 --echo # MDEV-12854 Synchronize CREATE..SELECT data type and result set metadata data type for INT functions
@@ -691,13 +683,8 @@ SELECT JSON_VALUE('{"nulltest": null}', '$.nulltest');
 SELECT 1 + NULL;
 SELECT 1 + JSON_VALUE('{"nulltest": null}', '$.nulltest');
 
-
 SELECT NULL;
 SELECT JSON_EXTRACT('{"a":null, "b":10, "c":"null"}', '$.a');
-
---echo #
---echo # Start of 10.4 tests
---echo #
 
 --echo #
 --echo # MDEV-16351 JSON_OBJECT() treats hybrid functions with boolean arguments as numbers
@@ -740,7 +727,6 @@ SELECT * FROM t1 WHERE CASE WHEN JSON_OBJECT('x', (SELECT MAX(a=3) FROM t1))='{"
 SELECT * FROM t1 WHERE CASE WHEN JSON_OBJECT('x', (SELECT MAX(a=3) FROM t1))='{"x": false}' THEN a END;
 SELECT * FROM t1 WHERE CASE WHEN JSON_OBJECT('x', (SELECT MAX(a=2) FROM t1))='{"x": true}' THEN a END;
 SELECT * FROM t1 WHERE CASE WHEN JSON_OBJECT('x', (SELECT MAX(a=2) FROM t1))='{"x": false}' THEN a END;
-
 
 DROP TABLE t1;
 
@@ -943,7 +929,6 @@ insert into t200 values
   ]
 }');
 
-
 select JSON_DETAILED(JSON_EXTRACT(a, '$**.analyzing_range_alternatives')) as exp from t200;
 select JSON_PRETTY(JSON_EXTRACT(a, '$**.analyzing_range_alternatives')) as exp from t200;
 select JSON_LOOSE(JSON_EXTRACT(a, '$**.analyzing_range_alternatives')) as exp from t200;
@@ -958,7 +943,6 @@ SELECT JSON_LENGTH('{"a":"b"}','$','$', 'foo');
 SELECT JSON_LENGTH();
 
 --echo # MDEV-23187: Assorted assertion failures in json_find_path with certain collations
-
 
 SET @old_collation_connection= @@COLLATION_CONNECTION;
 
@@ -983,9 +967,7 @@ select JSON_VALID(' {"number": 00E-4}');
 select JSON_VALID(' {"number": 01E-4}');
 select JSON_VALID(' {"number": 0E-4.0}');
 
---echo #
 --echo # End of 10.4 tests
---echo #
 
 -- echo #
 -- echo # MDEV-16620 JSON_ARRAYAGG
@@ -1111,10 +1093,10 @@ DROP TABLE t1;
 
 CREATE TABLE t1(id int primary key, name varchar(50));
 CREATE TABLE t2(id int, owner_id int);
- 
+
 INSERT INTO t1 VALUES (1, "name1"), (2, "name2"), (3, "name3");
 INSERT INTO t2 VALUES (1, 1), (2, 1), (3, 2), (4, 3);
- 
+
 SELECT t1.id, JSON_ARRAYAGG(JSON_OBJECT('id',t2.id) ORDER BY t2.id) as materials
   from t1 LEFT JOIN t2 on t1.id = t2.owner_id
   GROUP BY t1.id ORDER BY id;
@@ -1137,7 +1119,7 @@ CREATE TABLE arrNestTest (
     id VARCHAR(80) AS (JSON_COMPACT(JSON_EXTRACT(doc, "$._id"))) UNIQUE KEY,
     doc JSON, 
     CONSTRAINT id_not_null CHECK(id IS NOT NULL));
-    
+
 INSERT INTO test.arrNestTest (doc) VALUES ('{ "_id" : { "$oid" : "611c0a463b150154132f6636" }, "a" : [ { "a" : [ { "a" : [ { "a" : [ { "a" : [ { "a" : [ { "a" : [ { "a" : [ { "a" : [ { "a" : [ { "a" : [ { "a" : [ { "a" : [ { "a" : [ { "a" : [ { "a" : 1.0 } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] }');
 SELECT * FROM arrNestTest;
 DROP TABLE arrNestTest;
@@ -1160,13 +1142,11 @@ set names latin1;
 select json_arrayagg('ä'), json_objectagg(1, 'ä');
 --enable_service_connection
 
-
 --echo #
 --echo # MDEV-32287: JSON_EXTRACT not returning multiple values for same path
 --echo #
 
 select JSON_EXTRACT("[1, 2, [30, 40]]", '$[2][1]', '$[2][1]');
-
 
 --echo #
 --echo # MDEV-31402: SIGSEGV in json_get_path_next | Item_func_json_extract::read_json
@@ -1184,13 +1164,11 @@ DROP TABLE t;
 
 SELECT JSON_TYPE(json_value(JSON_OBJECT("id", 1, "name", 'Monty', "date", Cast('2019-01-01' as Date) ), '$.date')) as x;
 
-
 --echo #
 --echo # MDEV-22141: JSON_REMOVE returns NULL on valid arguments
 --echo #
 
 SELECT JSON_REMOVE('{"A": { "B": 1 }}', '$.A.B.C.D');
-
 
 
 --echo #
@@ -1206,9 +1184,7 @@ SELECT JSON_EXTRACT('{"a": 1,"b": 2}','$.a');
 
 SET @@collation_connection= @save_collation_connection;
 
---echo #
 --echo # End of 10.5 tests
---echo #
 
 --echo #
 --echo # MDEV-26054 Server crashes in Item_func_json_arrayagg::get_str_from_field
@@ -1231,11 +1207,9 @@ SELECT JSON_ARRAY_APPEND(JSON_ARRAY(l1, l2, l3, l4), '$[0]', 'k3'), JSON_ARRAY_I
 SELECT JSON_INSERT(JSON_OBJECT(l1, l2, l3, l4), '$.k3', 'v3'),JSON_SET(JSON_OBJECT(l1, l2, l3, l4), '$.k2', 'new v2'),JSON_REPLACE(JSON_OBJECT(l1, l2, l3, l4), '$.k2', 'new v2') from t;
 DROP TABLE t;
 
-
 --echo #
 --echo # MDEV-27412: JSON_TABLE doesn't properly unquote strings
 --echo #
-
 
 SET @data = '[{"Data": "<root language=\\"de\\"></root>"}]';
 
@@ -1244,8 +1218,76 @@ SELECT
 FROM JSON_TABLE (@data, '$[*]' COLUMNS (data text PATH '$.Data')) AS t;
 
 --echo #
---echo # End of 10.6 tests
+--echo # MDEV-21530: json_extract STILL crashes in Item_func_json_extract::read_json
 --echo #
+
+select null<=>json_extract('1',json_object(null,'{ }',null,null),'{}');
+
+--echo #
+--echo # MDEV-39213: json range syntax crash
+--echo #
+
+SELECT JSON_EXISTS(CONCAT('[', REPEAT('[', 4000), 'Y', REPEAT(']', 4000), ', 1]'), '$[100]') as ex;
+
+--echo #
+--echo # MDEV-35548 UBSAN: runtime error: index -1 out of bounds for type 'json_path_step_t[32]'
+--echo # (aka 'struct st_json_path_step_t[32]')
+--echo #
+
+SELECT JSON_EXTRACT('{a:true}','$.a')=TRUE;
+SELECT JSON_EXTRACT('0E+0','$');
+
+SELECT JSON_EXISTS(CONCAT('[', REPEAT('[', 4000), 'Y', REPEAT(']', 4000), ', 1]'), '$[100]') as je;
+SELECT JSON_EXISTS('[[[[[Y[[[[n[[[[[[[[[[[n[[[Vn]]]]]]]]]]]]]],]]:]]]](', '$[0 to rrrrrRR-1]') as je;
+SELECT JSON_EXISTS('[[[[[Y[[[[[[[[[[[[[[[[[[Vn]]]]]]]]]]]]]],]]:]]]](', '$[0 to rrrrRR-1]') as je;
+
+--echo #
+--echo # MDEV-39817 JSON_ARRAYAGG() returns garbage because of off-by-one error
+--echo #
+set session group_concat_max_len = 9;
+create temporary table t (c varchar(20) character set latin1);
+insert into t values ('ab'), ('cd'), ('ef');
+select json_arrayagg(c order by c) from t;
+drop temporary table t;
+
+--echo # End of 10.6 tests
+
+SELECT json_extract(t.j, '$')
+FROM (SELECT json_extract('["a",1]', '$') AS j) AS t;
+
+SELECT json_extract(t.j, '$')
+FROM (SELECT json_extract('{"key":"value"}', '$') AS j) AS t;
+
+# Multi-path extraction through derived table
+SELECT json_extract(t.j, '$[0]', '$[1]')
+FROM (SELECT json_extract('[{"a":1},{"b":2},{"c":3}]', '$') AS j) AS t;
+
+# UTF-8 content through derived table
+SELECT json_extract(t.j, '$')
+FROM (SELECT json_extract('{"name":"Ä Ö Ü ß","city":"München"}', '$') AS j) AS t;
+
+SELECT json_extract(t.j, '$.name')
+FROM (SELECT json_extract('{"name":"日本語テスト","val":[1,2]}', '$') AS j) AS t;
+
+--echo #
+--echo # MDEV-35614 JSON_UNQUOTE doesn't work with emojis
+--echo #
+
+SELECT HEX(JSON_UNQUOTE('"\\ud83d\\ude0a"')) as hex_smiley;
+set names utf8mb4;
+SELECT JSON_UNQUOTE('"\\ud83d\\ude0a"') as smiley;
+
+SELECT JSON_UNQUOTE('"\\ud83d\\ude0a"') = JSON_UNQUOTE('"\\ud83d\\ude0a"') as equal_smileys;
+SELECT JSON_UNQUOTE('"\\ud83d\\ude0a"') <= JSON_UNQUOTE('"\\ud83d\\ude0a"') as less_or_equal_smileys;
+
+set @v='{ "color":"😊" }';
+select @v as v, collation(@v) as collation_v;
+select json_valid(@v) as valid;
+select json_extract(@v,'$.color') as color_extraction, collation(json_extract(@v,'$.color')) as color_extraction_collation;
+select json_unquote(json_extract(@v,'$.color')) as unquoted, collation(json_unquote(json_extract(@v,'$.color'))) as unquoted_collation;
+
+SELECT JSON_UNQUOTE('"\\uc080\\ude0a"') as invalid_utf8mb4;
+show warnings;
 
 --echo #
 --echo # MDEV-31147 json_normalize does not work correctly with MSAN build
@@ -1256,14 +1298,11 @@ INSERT INTO t1 (val) VALUES ('15');
 SELECT * FROM t1;
 DROP TABLE t1;
 
---echo #
 --echo # End of 10.8 tests
---echo #
 
 --echo #
 --echo # MDEV-27677: Implement JSON_OVERLAPS()
 --echo #
-
 
 --echo # Testing scalar json datatypes
 
@@ -1284,7 +1323,6 @@ SELECT JSON_OVERLAPS('"string1"', '"string2"');
 SELECT JSON_OVERLAPS('true','["abc", 1, 2, true, false]');
 SELECT JSON_OVERLAPS('true','["abc", 1, 2, [true]]');
 SELECT JSON_OVERLAPS('true','{"A":true}');
-
 
 --echo # Testing non-scalar json data types
 
@@ -1350,7 +1388,6 @@ SELECT JSON_OVERLAPS('{"A":1, "B":{"D":4, "E":[5, 6, 7]}}',
 SELECT JSON_OVERLAPS('{"A":1, "B":{"D":4, "E":[5, 6, 7]}}',
                      '{"C":3, "F":{"E":[5, 6, 7], "D":4}}') as exp;
 
-
 --echo # Comparing array with array (non-nested)
 SELECT JSON_OVERLAPS('[1, 2, true, false, null]',
                      '[3, 4, 1]') as exp;
@@ -1364,7 +1401,6 @@ SELECT JSON_OVERLAPS('[1, 2, true, false, null]',
 SELECT JSON_OVERLAPS('[1, 2, [true, false], null]',
                      '[[1], [true, false]]') as exp;
 SELECT JSON_OVERLAPS('[1, 2, 3, [4, 5, 6]]','[7, 8, 9, [6, 5, 4]]') as exp;
-
 
 --echo # Comparing one non-scalar json datatypes with another non-scalar
 --echo # json datatype
@@ -1657,7 +1693,6 @@ SELECT JSON_VALUE(@json,'$.x[last-0]');
 SELECT JSON_VALUE(@json,'$.x[-0]');
 SELECT JSON_VALUE(@json,'$.x[0]');
 
-
 --echo #
 --echo # MDEV-27911: Implement range notation for json path
 --echo #
@@ -1829,7 +1864,6 @@ SET @json1= '[
             ]';
 SELECT JSON_VALUE(@json1, '$[2][1 to 2].key1');
 
-
 SET @json= '[
              [1.1, {"key1": "value1"}, 3],
              [false, 5, 6],
@@ -1868,7 +1902,6 @@ SELECT JSON_EXISTS(@json, '$[2][2][1 to 2]');
 SELECT JSON_EXISTS(@json, '$[2][2][4 to 6]');
 SELECT JSON_EXISTS(@json, '$[2][2][1 to 4]');
 
-
 --echo #
 --echo # MDEV-28326: Server crashes in json_path_parts_compare
 --echo #
@@ -1889,7 +1922,7 @@ SELECT JSON_OVERLAPS(@json1, @json2);
 --echo #
 
 CREATE TABLE t1 ( j JSON );
- 
+
 INSERT INTO t1 (j) VALUES ('[{"key1": 1, "key2": 1}, {"key3": 1, "key4": 1}]');
 INSERT INTO t1 (j) VALUES ('[{"key1": 2, "key2": 2}, {"key3": 2, "key4": 2}, {"key5": 2, "key6": 2}]');
 INSERT INTO t1 (j) VALUES ('[{"key1": 3, "key2": 3}, {"key3": 3, "key4": 3}, {"key5": 3}]');
@@ -1910,7 +1943,6 @@ SELECT JSON_EXTRACT('{ "my-key": 1 }', '$.my-key');
 --echo # MDEV-23187: Assorted assertion failures in json_find_path with certain collations
 --echo #
 
-
 SET @save_collation_connection= @@collation_connection;
 
 SET @json='{ "A": [ [{"k":"v"},[1]],true],"B": {"C": 1} }';
@@ -1924,17 +1956,220 @@ SET @json='{ "A": [ [{"k":"v"},[15]],true],"B": {"C": 1} }';
 SET sql_mode=0,character_set_connection=utf32;
 SELECT JSON_VALUE(@json,'$.A[last-1][last-1].key1');
 
-
 SET @json='{ "A": [ [{"k":"v"},[15]],true],"B": {"C": 1} }';
 SET sql_mode=0,character_set_connection=utf32;
 SELECT JSON_VALUE(@json,'$.A[last-1][last-1].key1');
 
 SET @@collation_connection= @save_collation_connection;
 
+--echo # End of 10.9 Test
 
 --echo #
---echo # End of 10.9 Test
+--echo # MDEV-30691 Assertion `strlen(Ptr) == str_length' failed in void Binary_string::chop()
 --echo #
+set @@collation_connection=utf32_czech_ci;
+select json_detailed('[[123],456]');
+set @@collation_connection=@save_collation_connection;
+select json_detailed('[[123],456]');
+
+--echo #
+--echo # MDEV-37428 JSON_VALUE returns NULL for a key with an empty string value rather than an empty string
+--echo #
+
+SELECT JSON_VALUE(JSON_OBJECT("a", ""), '$.a') = "" AS not_null;
+
+--echo #
+--echo # MDEV-36319: Wrong result json_table
+--echo #
+
+SET @JSON='
+{
+  "SZ": [
+    {
+      "NAME": "S0",
+      "OFFERS": [
+        {
+          "NAME": "S0A0"
+        }
+      ]
+    },
+    {
+      "NAME": "S1",
+      "OFFERS": [
+        {
+          "NAME": "S1A0"
+        },
+        {
+          "NAME": "S1A1"
+        }
+      ]
+    },
+    {
+      "NAME": "S2",
+      "OFFERS": [
+        {
+          "NAME": "S2A0"
+        }
+      ]
+    },
+    {
+      "NAME": "S3",
+      "OFFERS": [
+        {
+          "NAME": "S3A0"
+        }
+      ]
+    },
+    {
+      "NAME": "S4",
+      "OFFERS": [
+        {
+          "NAME": "S4A0"
+        }
+      ]
+    },
+    {
+      "NAME": "S5",
+      "OFFERS": [
+        {
+          "NAME": "S5A0"
+        }
+      ]
+    }
+  ]
+}
+
+'
+;
+
+--echo # Should return EMPTY result
+SELECT * FROM json_table(@JSON, '$.SZ[0].OFFERS[1]' 
+COLUMNS(NAME VARCHAR(30) PATH '$.NAME')) AS t_sz;
+
+--echo # Should return S1A1
+SELECT * FROM json_table(@JSON, '$.SZ[1].OFFERS[1]' 
+COLUMNS(NAME VARCHAR(30) PATH '$.NAME')) AS t_sz;
+
+--echo #
+--echo # MDEV-25148: Unexpected success and result set upon erroneous
+--echo # JSON_VALUE call
+--echo #
+
+SELECT JSON_VALUE('{"a":[1,2]}', '$.a[*]');
+
+--echo #
+--echo # MDEV-37640: Crash at String::append with json_normalize
+--echo #
+
+SELECT ( WITH x AS ( WITH x AS ( SELECT 1.000000 ) SELECT ( REPEAT ( ( json_normalize ( ' 	-1' ) ) , 357 ) ) x ) SELECT x FROM x WHERE x IN ( x , x ) ) x;
+
+--echo #
+--echo # MDEV-37640: Crash in JSON_KEYS
+--echo #
+
+SELECT JSON_SET('{"c":4}', '$.a', 5) AS x HAVING (x IN (JSON_KEYS(x), ','));
+
+--echo #
+--echo # MDEV-38264 Assertion in json_find_path() fails after computing
+--echo # array size of invalid json structure
+--echo #
+
+SELECT JSON_QUERY('{ "A": [0,] }', '$.A[-1]');
+SELECT JSON_VALUE('{ "A": [0,] }', '$.A[-1]');
+SELECT JSON_VALUE('{ "A": [5,] }', '$.A[-2]');
+SELECT JSON_VALUE('{ "A": [5] }', '$.A[-2]');
+SELECT JSON_LENGTH('{ "A": [0,] }', '$.A');
+SELECT JSON_VALID('{ "A": [0,] }');
+
+--echo #
+--echo # MDEV-38264 Assertion in json_find_path() fails after computing
+--echo # array size of invalid json structure
+--echo #
+
+SELECT JSON_QUERY('{ "A": [0,] }', '$.A[-1]');
+SELECT JSON_VALUE('{ "A": [0,] }', '$.A[-1]');
+SELECT JSON_VALUE('{ "A": [5,] }', '$.A[-2]');
+SELECT JSON_VALUE('{ "A": [5] }', '$.A[-2]');
+SELECT JSON_LENGTH('{ "A": [0,] }', '$.A');
+SELECT JSON_VALID('{ "A": [0,] }');
+
+--echo #
+--echo # MDEV-35548 UBSAN: runtime error: index -1 out of bounds for type 'json_path_step_t[32]'
+--echo # (aka 'struct st_json_path_step_t[32]')
+--echo #
+
+SELECT JSON_EXTRACT('{a:true}','$.a')=TRUE;
+SELECT JSON_EXTRACT('0E+0','$');
+
+--echo #
+--echo # MDEV-26814: UBSAN: offset to nullptr in JSON_ARRAY_INSERT
+--echo #
+
+SELECT JSON_ARRAY_INSERT (0,NULL,1) as j;
+
+--echo #
+--echo # MDEV-40414 Server crash in Charset::charset upon JSON operations
+--echo #
+
+SELECT JSON_EQUALS('[]', JSON_ARRAY_INSERT(NULL,'$[0]',1)) AS x;
+SELECT JSON_OVERLAPS(JSON_ARRAY_INSERT(NULL,'$[0]',1), '[]') AS x;
+
+--echo #
+--echo # MDEV-32331 JSON path functions with no charset on path crash server
+--echo #
+
+SELECT 1 FROM
+  (SELECT CASE WHEN x * x THEN x END as a
+    FROM ( SELECT json_array_append ( 'x' , ( 'x' % 'x' ) , 1 , 'x' , 1 ) as x ) dt2
+  ) dt
+  WHERE a;
+SELECT 1 FROM (SELECT CASE WHEN x * x THEN x END as a FROM ( SELECT json_array_append ( 'x' , ( 'x' % 'x' ) , 1 , 'x' , 1 ) as x ) dt2 ) dt WHERE a;
+SELECT 1 FROM (SELECT CASE WHEN x * x THEN x END as a FROM ( SELECT json_array_insert ( '[1]' , ( 'x' % 'x' ) , 1 , '$[0]' , 9 ) as x ) dt2 ) dt WHERE a;
+SELECT 1 FROM (SELECT CASE WHEN x * x THEN x END as a FROM ( SELECT json_insert ( '1' , ( 'x' % 'x' ) , 1 , '$.a' , 2 ) as x ) dt2 ) dt WHERE a;
+SELECT 1 FROM (SELECT CASE WHEN x * x THEN x END as a FROM ( SELECT json_remove ( '[1,2]' , ( 'x' % 'x' ) , '$[0]' ) as x ) dt2 ) dt WHERE a;
+SELECT 1 FROM (SELECT CASE WHEN x * x THEN x END as a FROM ( SELECT json_replace ( '1' , ( 'x' % 'x' ) , 1 , '$.a' , 2 ) as x ) dt2 ) dt WHERE a;
+SELECT 1 FROM (SELECT CASE WHEN x * x THEN x END as a FROM ( SELECT json_set ( '1' , ( 'x' % 'x' ) , 1 , '$.a' , 2 ) as x ) dt2 ) dt WHERE a;
+
+SELECT x FROM (SELECT 1 AS x UNION SELECT 2) AS t WHERE x IN (  SELECT JSON_REPLACE('1', UPPER(CAST(NULL AS CHAR)), 100));
+SELECT ( WITH RECURSIVE x ( x ) AS (WITH RECURSIVE x ( x ) AS ( SELECT 1 UNION SELECT x + 1 FROM x ) SELECT json_array_append ( '[[], [], []]' , NOT ( NULL LIKE 'ABC%' ) , 315 ))  SELECT x FROM x WHERE  x > 10 AND  x < 1) AS x;
+SELECT 1 FROM (SELECT JSON_REMOVE(46, DATE(NULL)) AS x EXCEPT SELECT 1) AS d WHERE NOT(NOT(x > 10)) AND (x < 1 OR x > 1);
+
+--echo #
+--echo # MDEV-40572 SIGSEGV in JSON_OVERLAPS() on a truncated nested JSON object with different character sets/collations
+--echo #
+
+SET @col=@@collation_connection;
+SET @char=@@character_set_connection;
+
+SET collation_connection=ucs2_general_ci;
+SELECT JSON_OVERLAPS ('{"B":{}}', '{"B":{') AS exp_ucs2;
+SET character_set_connection=utf16;
+SELECT JSON_OVERLAPS ('{"B":{}}', '{"B":{') AS exp_utf16;
+
+SET @@collation_connection=@col;
+SET @@character_set_connection=@char;
+
+--echo #
+--echo # MDEV-40165 JSON_EQUAL/JSON_NORMALIZE/JSON_CONTAINS error handling
+--echo #
+
+CREATE TABLE t(c1 JSON, c2 JSON);
+INSERT INTO t VALUES ('{"a":1,"b":2}', '{"b":2E0, "a":1E0}'),
+                     (NULL, '["a", "b"]'),
+                     ('{"r": 1}', NULL),
+                     ('[{"a": 3}, {"d": [1, 2, 3]}]', '[{"d": [1E0, 2E0, 3E0]}, {"a":3E0}]');
+
+SELECT c1, JSON_EQUALS(c1, '{"r": 1E0}') AS je_c1_const FROM t;
+SELECT c1, c2, JSON_EQUALS(c1, c2) AS je_c1_c2 FROM t;
+
+SELECT c1, JSON_CONTAINS(c1, '{"r": 1E0}') AS jc_c1_const FROM t;
+SELECT c1, c2, JSON_CONTAINS(c1, c2) AS jc_c1_c2 FROM t;
+
+SELECT c1, JSON_OVERLAPS(c1, '{"r": 1E0}') AS jo_c1_const FROM t;
+SELECT c1, c2, JSON_OVERLAPS(c1, c2) AS jo_c1_c2 FROM t;
+DROP TABLE t;
+
+--echo # End of 10.11 Test
 
 --echo #
 --echo # MDEV-32007: JSON_VALUE and JSON_EXTRACT doesn't handle dash (-)
@@ -2205,7 +2440,6 @@ SELECT JSON_SCHEMA_VALID(@string_schema, '"abc"');
 
 SET @schema_array= '{"type":"array"}';
 SELECT JSON_SCHEMA_VALID(@schema_array, '[1, 2, {"key1":"val1"}]');
-
 
 SET @schema_array= '{"type":"array",
                      "maxItems": 4,
@@ -2677,7 +2911,6 @@ INSERT INTO str_table VALUES('"abcdef"');
 INSERT INTO str_table VALUES('"fedcba"');
 SELECT * FROM str_table;
 
-
 INSERT INTO num_table values('15');
 --error ER_CONSTRAINT_FAILED
 INSERT INTO num_table values('25');
@@ -2853,7 +3086,6 @@ SET @schema_array= '{
 SELECT JSON_SCHEMA_VALID(@schema_array, '[5, "string1", "string2", "string3"]');
 SELECT JSON_SCHEMA_VALID(@schema_array, '[5, "string1", 1, 2]');
 
-
 SET @schema_array= '{
                        "type": "array",
                        "prefixItems": [
@@ -2885,9 +3117,7 @@ SET @schema_array= '{
                         }';
 SELECT JSON_SCHEMA_VALID(@schema_array, '[5, "string1", "string2", "string3"]');
 
-
 --echo # Removing prefixItems
-
 
 SET @schema_array= '{
                        "type": "array",
@@ -2896,7 +3126,6 @@ SET @schema_array= '{
                         "unevaluatedItems": {"type":"string"}
                         }';
 SELECT JSON_SCHEMA_VALID(@schema_array, '[5, 6,"2", "string"]');
-
 
 SET @schema_array= '{
                        "type": "array",
@@ -2973,7 +3202,6 @@ SET @schema_array= '{
                      }';
 SELECT JSON_SCHEMA_VALID(@schema_array, '["str1", "str2", 1]');
 
-
 --echo # checking that unevaluatedItems alone can have effect on schema validation
 
 SET @schema_array= '{
@@ -2995,7 +3223,6 @@ SET @schema_array= '{
 SELECT JSON_SCHEMA_VALID(@schema_array, '[1, "str1"]');
 SELECT JSON_SCHEMA_VALID(@schema_array, '[]');
 SELECT JSON_SCHEMA_VALID(@schema_array, '[1,2,3]');
-
 
 --echo # Object validation
 
@@ -3036,7 +3263,6 @@ SELECT JSON_SCHEMA_VALID(@object_schema, '{"key1":"val1", "key2": 10, "I_int":20
 --echo # removing patternProperties to check that validation falls back on additionalProperties and
 --echo # existence of unevaluatedProperties still does not change anything because of existence of additional
 --echo # properties
-
 
 SET @object_schema= '{
                        "type":"object",
@@ -3117,7 +3343,6 @@ SET @object_schema= '{
                         "additionalProperties": true
                      }';
 SELECT JSON_SCHEMA_VALID(@object_schema, '{"key1":"val1", "key2": 10, "I_int":20, "S_":"abc", "some_prop1":[1,2,3]}');
-
 
 --echo # Checking that in absence of additionalProperties, validation falls back on evaluatedProperties
 
@@ -3557,8 +3782,6 @@ SET @schema_reference= '{"$defs": "http://example.com/custom-email-validator.jso
 --error ER_JSON_SCHEMA_KEYWORD_UNSUPPORTED
 SELECT JSON_SCHEMA_VALID(@schema_reference, '{}');
 
-
-
 --echo #
 --echo # MDEV-30795: JSON_SCHEMA_VALID bugs mentioned in comment
 --echo #
@@ -3694,7 +3917,6 @@ SET @schema = '{
 --error ER_JSON_INVALID_VALUE_FOR_KEYWORD
 SELECT JSON_SCHEMA_VALID(@schema, '2');
 
-
 --echo #
 --echo # MDEV-30704: JSON_SCHEMA_VALID: multipleOf must be greater than zero
 --echo #
@@ -3732,7 +3954,6 @@ SELECT JSON_SCHEMA_VALID(@schema, '2');
 SET @schema= '{ "items" : ["str1"]}';
 --error ER_JSON_INVALID_VALUE_FOR_KEYWORD
 SELECT JSON_SCHEMA_VALID(@schema, '[]');
-
 
 --echo #
 --echo # MDEV-30705: JSON_SCHEMA_VALID: schema with multipleOf for big value always return 1
@@ -3779,7 +4000,6 @@ SELECT JSON_SCHEMA_VALID(@schema, '-#');
 --echo # MDEV-30689: JSON_SCHEMA_VALID for type=array return 1 for any string that starts with '['
 --echo #
 
-
 SET @schema_array= '{"type":"array"}';
 SELECT JSON_SCHEMA_VALID(@schema_array, '[');
 
@@ -3812,10 +4032,7 @@ PREPARE s FROM 'SELECT JSON_SCHEMA_VALID (?,''{}'') FROM DUAL';
 SET @a= NULL;
 SELECT JSON_SCHEMA_VALID(@a,'{}');
 
-
 --echo # End of 11.1 test
-
---echo # Beginning of 11.2
 
 --echo #
 --echo # MDEV-30145: JSON_TABLE: allow to retrieve the key when iterating on JSON objects
@@ -3872,7 +4089,6 @@ FROM JSON_TABLE(
 --echo # With array
 
 SELECT JSON_KEY_VALUE('[]', '[0]');
-
 
 SELECT JSON_KEY_VALUE('[1, 2, 3]', '$[0]');
 SELECT jt.*
@@ -3969,12 +4185,8 @@ FROM JSON_TABLE(
 --echo # End of 11.2 test
 
 --echo #
---echo # Beginning of 11.2 tests
---echo #
 --echo # MDEV-26182: Implement json_array_intersect()
 --echo #
-
-
 
 --echo # JSON_ARRAY_INTERSECT()
 
@@ -4003,7 +4215,6 @@ select json_array_intersect(@obj1, @obj2);
 SET @obj1= '[null, true]';
 SET @obj2= '[false, null]';
 select json_array_intersect(@obj1, @obj2);
-
 
 --echo # array as elements
 
@@ -4045,7 +4256,6 @@ SET @obj1= '[1, 2, 3, 3, 3.0, "abc", true, true, {"key1":"val1"}]';
 SET @obj2= '[3.0, 3, 5, "abc", "abc", true, {"key2":"val2"}, {"key1":"val1"}, {"key1":"val2"}]';
 select json_array_intersect(@obj1, @obj2);
 
-
 --echo # Checking Syntax error for JSON_ARRAY_INTERSECT()
 SET @obj1= '[1, 2, 3, 3, 3.0, "abc", true, true, {"key1":"val1" ]';
 SET @obj2= '[3.0, 3, 5, "abc", "abc", true, {"key2":"val2"}, {"key1":"val1"}, {"key1":"val2"}]';
@@ -4063,7 +4273,6 @@ select json_array_intersect(@arr1, @num1);
 select json_array_intersect(@num1, @bool1);
 
 
-
 --echo # JSON_OBJECT_FILTER_KEYS()
 
 SET @obj1= '{ "a": 1, "b": 2, "c": 3}';
@@ -4074,11 +4283,9 @@ SET @obj1= '{ "a": 1, "b": {"key1": {"key2":"val2"}}, "c": [1, 2, 3] }';
 SET @obj2= '{"b" : 10, "c": 20, "d": 30}';
 SELECT JSON_OBJECT_FILTER_KEYS (@obj1, json_array_intersect(json_keys(@obj1), json_keys(@obj2)));
 
-
 SET @obj1= '{ "a": 1, "b": {"key1": {"key2":"val2"}}, "c": [1, 2, 3] }';
 SET @arr2='["x", "y", "z"]';
 SELECT JSON_OBJECT_FILTER_KEYS(@obj1, @arr2);
-
 
 SET @obj1= '{ "a": 1, "b": {"key1": {"key2":"val2"}}, "c": [1, 2, 3] }';
 SET @arr2='["key2", "key1", "b"]';
@@ -4104,7 +4311,6 @@ SET @arr2= '[ "key2", "key1", "b" ';
 SELECT JSON_OBJECT_FILTER_KEYS(@obj1, @arr1);
 
 
-
 --echo # JSON_OBJECT_TO_ARRAY()
 
 SET @obj1= '{ "a": [1, 2, 3], "b": { "key1":"val1", "key2": {"key3":"val3"} }, "c": 3, "d" : 1, "e": "xyz", "f": true, "g" : null}';
@@ -4122,7 +4328,6 @@ SELECT JSON_OBJECT_TO_ARRAY(@obj1);
 
 SET @arr1= '[1, 2, 3]';
 SELECT JSON_OBJECT_TO_ARRAY(@arr1);
-
 
 --echo #
 --echo # MDEV-31411: JSON_ARRAY_INTERSECT/JSON_OBJECT_FILTER_KEYS should fetch
@@ -4143,7 +4348,6 @@ SELECT JSON_ARRAY_INTERSECT(c1, c2) FROM t1;
 
 DROP TABLE t1;
 
-
 --echo #
 --echo # MDEV-31543: ASAN heap-buffer-overflow in strncpy when fetching keys using JSON_OBJECT_FILTER_KEYS function
 --echo #
@@ -4154,6 +4358,117 @@ SET CHARACTER SET utf8;
 SET @obj1='{ "a": 1,"b": 2,"c": 3}';
 SELECT JSON_OBJECT_FILTER_KEYS (@obj1,@arr1);
 
+SET character_set_database=default;
+SET CHARACTER SET default;
+
 --echo #
---echo # End of 11.2 Test
+--echo # MDEV-33149: JSON_ARRAY_INTERSECT function crashes the server when
+--echo # called with empty json arrays, UBSAN runtime error: member access
+--echo # within null pointer of type 'struct String' in
+--echo # Item_func_json_array_intersect::prepare_json_and_create_hash
 --echo #
+
+SELECT json_array_intersect(@a,@b);
+
+--echo #
+--echo # MDEV-36809: json_array_intersect crashs when unused table ref provided
+--echo #
+select json_array_intersect('[["1", "7"], ["2", "6"], ["4", "5"], ["3", "8"]]', '[["2","6"],["3","8"],["4","5"],["1","7"]]') as result from (values (1),(2),(3),(4),(5)) x;
+SELECT ( WITH x AS ( WITH x ( x ) AS ( SELECT ( 1.000000 ) ) SELECT x FROM x ) SELECT * FROM x WHERE ( SELECT AVG ( x ) OVER ( ORDER BY JSON_ARRAY_INTERSECT ( '[["1", "7"], ["2", "6"], ["3", "8"]]' , '[["2","6"],["3","8"],["4","5"],["1","7"]]' ) ) FROM x ) ) as result;
+
+--echo #
+--echo # MDEV-37864: mysql-test/mtr --cursor main.func_json fails
+--echo #
+
+select json_array_intersect('[["1", "7"], ["2", "6"], ["4", "5"], ["3", "8"]]', '[["2","6"],["3","8"],["4","5"],["1","7"]]') as result from (values (1),(2),(3),(4),(5)) x;
+
+--echo #
+--echo # MDEV-33640: Server crashes at my_hash_free
+--echo #
+
+--error ER_JSON_INVALID_VALUE_FOR_KEYWORD
+SELECT JSON_SCHEMA_VALID('{"properties": "a_string": {"pattern": "^[5-9]$"}}}', '{"a_string": "8"}');
+
+--echo #
+--echo # MDEV-38356 JSON_SCHEMA_VALID() crashes with a long enum
+--echo #
+select json_schema_valid('{"enum":[0]}', sformat('"{:#>200}"','0'));
+
+--echo #
+--echo # MDEV-36808 json_array_intersect incorrect results after returning NULL in table scan
+--echo #
+
+CREATE TABLE t1 (full text, overlap text);
+INSERT INTO t1 VALUES ('["2"]', '["2"]'), ('["2"]', '["0"]'),  ('["2"]', '["2"]');
+
+SELECT full, overlap, json_array_intersect(full, overlap) as jai from t1;
+
+DROP TABLE t1;
+
+--echo # End of 11.4 Test
+
+--echo #
+--echo # MDEV-38033: JSON_SCHEMA_VALID function returning wrong result
+--echo #
+
+SET @schema= '
+{
+  "type": "object",
+  "properties":
+  {
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "arr_fields": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "field1": {
+            "type": "string"
+          },
+          "field2": {
+            "type": "number"
+          }
+        },
+        "required": ["field1"]
+      }
+    }
+  }
+}';
+
+SET @value= '
+{
+  "id": "zero",
+  "arr_fields": [
+    {
+      "field1": "A",
+      "field2": 123
+    },
+    {
+      "field1": "B"
+    }
+  ]
+}';
+
+SELECT JSON_SCHEMA_VALID(@schema, @value);
+
+--echo #
+--echo # MDEV-38702 Behaviour of IF() with boolean JSON_EXTRACT as expression is wrong
+--echo #
+SELECT JSON_TYPE(JSON_EXTRACT(x.val, '$.booleanValue')) AS json_type,
+       JSON_EXTRACT(x.val, '$.booleanValue') AS value,
+       IF(JSON_EXTRACT(x.val, '$.booleanValue'), 1, 0) AS value_if,
+       JSON_EXTRACT(x.val, '$.booleanValue') = true AS value_eq
+FROM (SELECT '{"booleanValue": true}' AS val UNION ALL SELECT '{"booleanValue": false}' AS val ) AS x;
+
+--echo #
+--echo # MDEV-39135 JSON_OBJECTAGG(NULL) in decimal context
+--echo #
+create table t0(c0 boolean);
+insert t0 values (false);
+select 1 ^ json_objectagg(NULL, 'a') from t0;
+drop table t0;
+
+--echo # End of 11.8 Test

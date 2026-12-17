@@ -104,6 +104,17 @@ handle_queued_pos_update(THD *thd, rpl_parallel_thread::queued_event *qev)
       (e->force_abort && !rli->stop_for_until))
     return;
 
+  #ifdef ENABLED_DEBUG_SYNC
+    DBUG_EXECUTE_IF("pause_sql_thread_on_fde",
+      DBUG_ASSERT(!debug_sync_set_action(thd, STRING_WITH_LEN(
+        "now SIGNAL paused_on_fde WAIT_FOR sql_thread_continue"
+      )));
+      DBUG_ASSERT(!debug_sync_set_action(thd, STRING_WITH_LEN(
+        "now SIGNAL main_sql_thread_continue"
+      )));
+    );
+  #endif
+
   mysql_mutex_lock(&rli->data_lock);
   cmp= compare_log_name(rli->group_relay_log_name, qev->event_relay_log_name);
   if (cmp < 0)
@@ -124,8 +135,8 @@ handle_queued_pos_update(THD *thd, rpl_parallel_thread::queued_event *qev)
   else if (cmp == 0
            && rli->group_master_log_pos < qev->future_event_master_log_pos)
     rli->group_master_log_pos= qev->future_event_master_log_pos;
-  mysql_mutex_unlock(&rli->data_lock);
   mysql_cond_broadcast(&rli->data_cond);
+  mysql_mutex_unlock(&rli->data_lock);
 }
 
 
@@ -153,14 +164,12 @@ static void
 finish_event_group(rpl_parallel_thread *rpt, uint64 sub_id,
                    rpl_parallel_entry *entry, rpl_group_info *rgi)
 {
-  THD *thd= rpt->thd;
-  wait_for_commit *wfc= &rgi->commit_orderer;
-  int err;
-
   if (rgi->get_finish_event_group_called())
     return;
 
-  thd->get_stmt_da()->set_overwrite_status(true);
+  THD *thd= rpt->thd;
+  wait_for_commit *wfc= &rgi->commit_orderer;
+  int err;
 
   if (unlikely(rgi->worker_error))
   {
@@ -320,10 +329,6 @@ finish_event_group(rpl_parallel_thread *rpt, uint64 sub_id,
     wait_for_pending_deadlock_kill(thd, rgi);
   thd->clear_error();
   thd->reset_killed();
-  /*
-    Would do thd->get_stmt_da()->set_overwrite_status(false) here, but
-    reset_diagnostics_area() already does that.
-  */
   thd->get_stmt_da()->reset_diagnostics_area();
   wfc->wakeup_subsequent_commits(rgi->worker_error);
   rgi->did_mark_start_commit= false;
@@ -1547,6 +1552,14 @@ handle_rpl_parallel_thread(void *arg)
           else
             rgi->mark_start_commit();
           DEBUG_SYNC(thd, "rpl_parallel_after_mark_start_commit");
+#ifdef ENABLED_DEBUG_SYNC
+          DBUG_EXECUTE_IF("halt_past_mark_start_commit",
+          {
+            DBUG_ASSERT(!debug_sync_set_action
+                        (thd, STRING_WITH_LEN("now WAIT_FOR past_mark_continue")));
+            DBUG_SET_INITIAL("-d,halt_past_mark_start_commit");
+          };);
+#endif
         }
       }
 
@@ -1601,9 +1614,7 @@ handle_rpl_parallel_thread(void *arg)
       else
       {
         delete qev->ev;
-        thd->get_stmt_da()->set_overwrite_status(true);
         err= thd->wait_for_prior_commit();
-        thd->get_stmt_da()->set_overwrite_status(false);
       }
 
       end_of_group=
@@ -2183,7 +2194,7 @@ rpl_parallel_thread::get_rgi(Relay_log_info *rli, Gtid_log_event *gtid_ev,
   if (event_group_new_gtid(rgi, gtid_ev))
   {
     free_rgi(rgi);
-    my_error(ER_OUT_OF_RESOURCES, MYF(MY_WME));
+    my_error(ER_OUT_OF_RESOURCES, MYF(0));
     return NULL;
   }
   rgi->parallel_entry= e;
@@ -3062,13 +3073,21 @@ rpl_parallel::stop_during_until()
 }
 
 
-bool
-rpl_parallel::workers_idle(Relay_log_info *rli)
+bool Relay_log_info::are_sql_threads_caught_up()
 {
-  mysql_mutex_assert_owner(&rli->data_lock);
-  return !rli->last_inuse_relaylog ||
-    rli->last_inuse_relaylog->queued_count ==
-    rli->last_inuse_relaylog->dequeued_count;
+  mysql_mutex_assert_owner(&data_lock);
+  if (!sql_thread_caught_up)
+    return false;
+  /*
+    The SQL thread sets @ref worker_threads_caught_up to `false` but not `true`.
+    Therefore, this place needs to check if it can now be `true`.
+  */
+  if (!worker_threads_caught_up && ( // No need to re-check if already `true`.
+    !last_inuse_relaylog || // `nullptr` case
+      last_inuse_relaylog->queued_count == last_inuse_relaylog->dequeued_count
+  ))
+    worker_threads_caught_up= true; // Refresh
+  return worker_threads_caught_up;
 }
 
 
@@ -3240,6 +3259,20 @@ rpl_parallel::do_event(rpl_group_info *serial_rgi, Log_event *ev,
   if (unlikely(typ == ROTATE_EVENT))
   {
     Rotate_log_event *rev= static_cast<Rotate_log_event *>(ev);
+    /*
+      Sanity check that we do not have a "real" rotate event inside an event
+      group (or what we think is inside). The rotate event is only written to
+      the binlog by the master at the end of a binlog file, and event groups
+      cannot span files.
+
+      An artificial rotate event generated on-the-fly in the dump thread can
+      still appear inside an event group. And event groups can span relay log
+      file boundaries, so rotate events for the relay log can also appear
+      inside event groups.
+    */
+    DBUG_ASSERT(rev->is_relay_log_event() ||
+                rev->is_artificial_event() ||
+                !rli->is_in_group());
     if ((rev->server_id != global_system_variables.server_id ||
          rli->replicate_same_server_id) &&
         !rev->is_relay_log_event() &&
@@ -3371,7 +3404,7 @@ rpl_parallel::do_event(rpl_group_info *serial_rgi, Log_event *ev,
                        0 : gtid_ev->domain_id);
     if (!(e= find(domain_id, rli)))
     {
-      my_error(ER_OUT_OF_RESOURCES, MYF(MY_WME));
+      my_error(ER_OUT_OF_RESOURCES, MYF(0));
       delete ev;
       return 1;
     }

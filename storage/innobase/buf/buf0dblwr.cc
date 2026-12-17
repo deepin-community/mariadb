@@ -87,22 +87,24 @@ bool buf_dblwr_t::create() noexcept
   if (is_created())
     return true;
 
-  mtr_t mtr;
+  mtr_t mtr{nullptr};
   const ulint size= block_size;
 
 start_again:
   mtr.start();
 
   dberr_t err;
-  buf_block_t *trx_sys_block= buf_dblwr_trx_sys_get(&mtr);
+  buf_block_t *const trx_sys_block= buf_dblwr_trx_sys_get(&mtr);
   if (!trx_sys_block)
   {
     mtr.commit();
     return false;
   }
 
-  if (mach_read_from_4(TRX_SYS_DOUBLEWRITE + TRX_SYS_DOUBLEWRITE_MAGIC +
-                       trx_sys_block->page.frame) ==
+  byte *const fseg_header= TRX_SYS_DOUBLEWRITE + TRX_SYS_DOUBLEWRITE_FSEG +
+    trx_sys_block->page.frame;
+
+  if (mach_read_from_4(fseg_header + FSEG_HEADER_SIZE) ==
       TRX_SYS_DOUBLEWRITE_MAGIC_N)
   {
     /* The doublewrite buffer has already been created: just read in
@@ -136,21 +138,21 @@ fail:
     sql_print_information("InnoDB: Doublewrite buffer not found:"
                           " creating new");
 
-    /* FIXME: After this point, the doublewrite buffer creation
-    is not atomic. The doublewrite buffer should not exist in
+    /* FIXME: The doublewrite buffer should not exist in
     the InnoDB system tablespace file in the first place.
     It could be located in separate optional file(s) in a
     user-specified location. */
   }
 
-  byte *fseg_header= TRX_SYS_DOUBLEWRITE + TRX_SYS_DOUBLEWRITE_FSEG +
-    trx_sys_block->page.frame;
+  mtr_t init_mtr{nullptr};
+  init_mtr.start();
+
   for (uint32_t prev_page_no= 0, i= 0, extent_size= FSP_EXTENT_SIZE;
        i < 2 * size + extent_size / 2; i++)
   {
     buf_block_t *new_block=
       fseg_alloc_free_page_general(fseg_header, prev_page_no + 1, FSP_UP,
-                                   false, &mtr, &mtr, &err);
+                                   false, &mtr, &init_mtr, &err);
     if (!new_block)
     {
       sql_print_error("InnoDB: Cannot create doublewrite buffer: "
@@ -165,82 +167,47 @@ fail:
       return false;
     }
 
-    /* We read the allocated pages to the buffer pool; when they are
-    written to disk in a flush, the space id and page number fields
-    are also written to the pages. When we at database startup read
-    pages from the doublewrite buffer, we know that if the space id
-    and page number in them are the same as the page position in the
-    tablespace, then the page has not been written to in
-    doublewrite. */
-
-    ut_ad(new_block->page.lock.not_recursive());
     const page_id_t id= new_block->page.id();
-    /* We only do this in the debug build, to ensure that the check in
-    buf_flush_init_for_writing() will see a valid page type. The
-    flushes of new_block are actually unnecessary here.  */
-    ut_d(mtr.write<2>(*new_block, FIL_PAGE_TYPE + new_block->page.frame,
-                      FIL_PAGE_TYPE_SYS));
+    /* Normally, allocated pages will be modified further. However,
+    the pages of the doublewrite buffer are just dummy storage, not
+    covered by the write-ahead log. */
+    ut_ad(init_mtr.get_savepoint() == 1);
+    ut_ad(init_mtr.m_memo[0].object == new_block);
+    ut_ad(init_mtr.m_memo[0].type == MTR_MEMO_PAGE_X_MODIFY);
+    new_block->page.fix();
+    init_mtr.m_memo[0].type= MTR_MEMO_PAGE_X_FIX;
+    init_mtr.rollback_to_savepoint(0, 1);
+    init_mtr.m_log.erase();
+    mysql_mutex_lock(&buf_pool.mutex);
+    new_block->page.unfix();
+    ut_d(bool freed=) buf_LRU_free_page(&new_block->page, true);
+    ut_ad(freed);
+    mysql_mutex_unlock(&buf_pool.mutex);
 
     if (i == size / 2)
-    {
       ut_a(id.page_no() == size);
-      mtr.write<4>(*trx_sys_block,
-                   TRX_SYS_DOUBLEWRITE + TRX_SYS_DOUBLEWRITE_BLOCK1 +
-                   trx_sys_block->page.frame, id.page_no());
-      mtr.write<4>(*trx_sys_block,
-                   TRX_SYS_DOUBLEWRITE + TRX_SYS_DOUBLEWRITE_REPEAT +
-                   TRX_SYS_DOUBLEWRITE_BLOCK1 + trx_sys_block->page.frame,
-                   id.page_no());
-    }
     else if (i == size / 2 + size)
-    {
       ut_a(id.page_no() == 2 * size);
-      mtr.write<4>(*trx_sys_block,
-                   TRX_SYS_DOUBLEWRITE + TRX_SYS_DOUBLEWRITE_BLOCK2 +
-                   trx_sys_block->page.frame, id.page_no());
-      mtr.write<4>(*trx_sys_block,
-                   TRX_SYS_DOUBLEWRITE + TRX_SYS_DOUBLEWRITE_REPEAT +
-                   TRX_SYS_DOUBLEWRITE_BLOCK2 + trx_sys_block->page.frame,
-                   id.page_no());
-    }
     else if (i > size / 2)
       ut_a(id.page_no() == prev_page_no + 1);
-
-    if (((i + 1) & 15) == 0) {
-      /* rw_locks can only be recursively x-locked 2048 times. (on 32
-      bit platforms, (lint) 0 - (X_LOCK_DECR * 2049) is no longer a
-      negative number, and thus lock_word becomes like a shared lock).
-      For 4k page size this loop will lock the fseg header too many
-      times. Since this code is not done while any other threads are
-      active, restart the MTR occasionally. */
-      mtr.commit();
-      mtr.start();
-      trx_sys_block= buf_dblwr_trx_sys_get(&mtr);
-      fseg_header= TRX_SYS_DOUBLEWRITE + TRX_SYS_DOUBLEWRITE_FSEG +
-        trx_sys_block->page.frame;
-    }
-
     prev_page_no= id.page_no();
   }
 
-  mtr.write<4>(*trx_sys_block,
-               TRX_SYS_DOUBLEWRITE + TRX_SYS_DOUBLEWRITE_MAGIC +
-               trx_sys_block->page.frame, TRX_SYS_DOUBLEWRITE_MAGIC_N);
-  mtr.write<4>(*trx_sys_block,
-               TRX_SYS_DOUBLEWRITE + TRX_SYS_DOUBLEWRITE_MAGIC +
-               TRX_SYS_DOUBLEWRITE_REPEAT + trx_sys_block->page.frame,
-               TRX_SYS_DOUBLEWRITE_MAGIC_N);
-
-  mtr.write<4>(*trx_sys_block,
-               TRX_SYS_DOUBLEWRITE + TRX_SYS_DOUBLEWRITE_SPACE_ID_STORED +
-               trx_sys_block->page.frame,
+  ut_ad(init_mtr.is_empty());
+  byte *const doublewrite= fseg_header +
+    (TRX_SYS_DOUBLEWRITE_MAGIC - TRX_SYS_DOUBLEWRITE_FSEG);
+  mtr.write<4>(*trx_sys_block, doublewrite, TRX_SYS_DOUBLEWRITE_MAGIC_N);
+  static_assert(TRX_SYS_DOUBLEWRITE_BLOCK1==TRX_SYS_DOUBLEWRITE_MAGIC + 4, "");
+  mtr.write<4>(*trx_sys_block, doublewrite + 4, size);
+  static_assert(TRX_SYS_DOUBLEWRITE_BLOCK2==TRX_SYS_DOUBLEWRITE_MAGIC + 8, "");
+  mtr.write<4>(*trx_sys_block, doublewrite + 8, size * 2);
+  static_assert(TRX_SYS_DOUBLEWRITE_REPEAT == 12, "");
+  mtr.memcpy(*trx_sys_block, doublewrite + 12, doublewrite, 12);
+  static_assert(TRX_SYS_DOUBLEWRITE_SPACE_ID_STORED ==
+                24 + TRX_SYS_DOUBLEWRITE_MAGIC, "");
+  mtr.write<4>(*trx_sys_block, doublewrite + 24,
                TRX_SYS_DOUBLEWRITE_SPACE_ID_STORED_N);
   mtr.commit();
-
-  buf_flush_wait_flushed(mtr.commit_lsn());
-
-  /* Remove doublewrite pages from LRU */
-  buf_pool_invalidate();
 
   sql_print_information("InnoDB: Doublewrite buffer created");
   goto start_again;
@@ -350,7 +317,7 @@ func_exit:
   else
   {
     alignas(8) char checkpoint[8];
-    mach_write_to_8(checkpoint, log_sys.next_checkpoint_lsn);
+    mach_write_to_8(checkpoint, log_sys.last_checkpoint_lsn);
     for (auto i= size * 2; i--; page += srv_page_size)
       if (memcmp_aligned<8>(page + FIL_PAGE_LSN, checkpoint, 8) >= 0)
         /* Valid pages are not older than the log checkpoint. */
@@ -366,7 +333,7 @@ void buf_dblwr_t::recover() noexcept
   ut_ad(log_sys.last_checkpoint_lsn);
   if (!is_created())
     return;
-  const lsn_t max_lsn{log_sys.get_lsn()};
+  const lsn_t max_lsn{log_sys.get_flushed_lsn(std::memory_order_relaxed)};
   ut_ad(recv_sys.scanned_lsn == max_lsn);
   ut_ad(recv_sys.scanned_lsn >= recv_sys.lsn);
 
@@ -375,14 +342,14 @@ void buf_dblwr_t::recover() noexcept
                                                     srv_page_size));
   byte *const buf= read_buf + srv_page_size;
 
-  std::deque<byte*> encrypted_pages;
+  std::deque<byte*> deferred_pages;
   for (recv_dblwr_t::list::iterator i= recv_sys.dblwr.pages.begin();
        i != recv_sys.dblwr.pages.end(); ++i, ++page_no_dblwr)
   {
     const page_t *const page= *i;
     const uint32_t page_no= page_get_page_no(page);
     const lsn_t lsn= mach_read_from_8(page + FIL_PAGE_LSN);
-    if (log_sys.last_checkpoint_lsn > lsn || lsn > recv_sys.lsn)
+    if (log_sys.last_checkpoint_lsn > lsn || lsn > max_lsn)
       /* Pages written before or after the recovery range are not usable. */
       continue;
     const uint32_t space_id= page_get_space_id(page);
@@ -394,11 +361,12 @@ void buf_dblwr_t::recover() noexcept
     {
       /* These pages does not appear to belong to any tablespace.
       There is a possibility that this page could be
-      encrypted using full_crc32 format. If innodb encounters
-      any corrupted encrypted page during recovery then
-      InnoDB should use this page to find the valid page.
-      See find_encrypted_page() */
-      encrypted_pages.push_back(*i);
+      encrypted/compressed using full_crc32 format.
+      If innodb encounters any corrupted encrypted/compressed
+      page during recovery then InnoDB should use this page to
+      find the valid page.
+      See find_encrypted_page()/find_page_compressed() */
+      deferred_pages.push_back(*i);
       continue;
     }
 
@@ -479,7 +447,7 @@ next_page:
   }
 
   recv_sys.dblwr.pages.clear();
-  for (byte *page : encrypted_pages)
+  for (byte *page : deferred_pages)
     recv_sys.dblwr.pages.push_back(page);
   fil_flush_file_spaces();
   aligned_free(read_buf);
@@ -599,20 +567,67 @@ static void buf_dblwr_check_block(const buf_page_t *bpage) noexcept
 }
 #endif /* UNIV_DEBUG */
 
+ATTRIBUTE_COLD void buf_dblwr_t::print_info() const noexcept
+{
+  mysql_mutex_assert_owner(&mutex);
+  const slot *flush_slot= active_slot == &slots[0] ? &slots[1] : &slots[0];
+
+  sql_print_information("InnoDB: Double Write State\n"
+      "-------------------\n"
+      "Batch running : %s\n"
+      "Active Slot - first_free: %zu reserved:  %zu\n"
+      "Flush Slot  - first_free: %zu reserved:  %zu\n"
+      "-------------------",
+      (batch_running ? "true" : "false"),
+      active_slot->first_free, active_slot->reserved,
+      flush_slot->first_free, flush_slot->reserved);
+}
+
 bool buf_dblwr_t::flush_buffered_writes(const ulint size) noexcept
 {
   mysql_mutex_assert_owner(&mutex);
   ut_ad(size == block_size);
 
-  for (;;)
+  const size_t max_count= 60 * 60;
+  const size_t first_log_count= 30;
+  const size_t fatal_threshold=
+      static_cast<size_t>(srv_fatal_semaphore_wait_threshold);
+  size_t log_count= first_log_count;
+
+  for (size_t count= 0;;)
   {
     if (!active_slot->first_free)
       return false;
     if (!batch_running)
       break;
-    my_cond_wait(&cond, &mutex.m_mutex);
-  }
 
+    timespec abstime;
+    set_timespec(abstime, 1);
+    my_cond_timedwait(&cond, &mutex.m_mutex, &abstime);
+
+    if (count > fatal_threshold)
+    {
+      buf_pool.print_flush_info();
+      print_info();
+      ib::fatal() << "InnoDB: Long wait (" << count
+                  << " seconds) for double-write buffer flush.";
+    }
+    else if (++count < first_log_count && !(count % 5))
+    {
+      sql_print_information("InnoDB: Long wait (%zu seconds) for double-write"
+                            " buffer flush.", count);
+      buf_pool.print_flush_info();
+      print_info();
+    }
+    else if (!(count % log_count))
+    {
+      sql_print_warning("InnoDB: Long wait (%zu seconds) for double-write"
+                        " buffer flush.", count);
+      buf_pool.print_flush_info();
+      print_info();
+      log_count= log_count >= max_count ? max_count : log_count * 2;
+    }
+  }
   ut_ad(active_slot->reserved == active_slot->first_free);
   ut_ad(!flushing_buffered_writes);
 
@@ -736,7 +751,19 @@ void buf_dblwr_t::flush_buffered_writes_completed(const IORequest &request)
                                        static_cast<const byte*>(frame)));
     ut_ad(lsn);
     ut_ad(lsn >= bpage->oldest_modification());
+    if (lsn < e.request.node->space->get_create_lsn())
+    {
+      /* mtr_t::commit_shrink() must have been invoked between
+      buf_dblwr_t::flush_buffered_writes() and
+      buf_dblwr_t::flush_buffered_writes_completed().*/
+      ut_ad(srv_is_undo_tablespace(e.request.node->space->id));
+      continue;
+    }
+
     log_write_up_to(lsn, true);
+    ut_ad(!e.request.node->space->full_crc32() ||
+          !buf_page_is_corrupted(true, static_cast<const byte*>(frame),
+                                 e.request.node->space->flags));
     e.request.node->space->io(e.request, bpage->physical_offset(), e_size,
                               frame, bpage);
   }

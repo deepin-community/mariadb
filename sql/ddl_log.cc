@@ -968,12 +968,15 @@ static bool build_filename_and_delete_tmp_file(char *path, size_t path_length,
                                                const char *ext,
                                                PSI_file_key psi_key)
 {
-  bool deleted;
+  bool deleted= 1;
   uint length= build_table_filename(path, path_length-1,
                                     db->str, name->str, ext, 0);
-  path[length]= '~';
-  path[length+1]= 0;
-  deleted= mysql_file_delete(psi_key, path, MYF(0)) != 0;
+  if (length)
+  {
+    path[length]= '~';
+    path[length+1]= 0;
+    deleted= mysql_file_delete(psi_key, path, MYF(0)) != 0;
+  }
   path[length]= 0;
   return deleted;
 }
@@ -2062,11 +2065,18 @@ static int ddl_log_execute_action(THD *thd, MEM_ROOT *mem_root,
                                       ddl_log_entry->from_db.str,
                                       ddl_log_entry->from_name.str,
                                       reg_ext, 0);
+      if (!to_length)
+      {
+        my_error(ER_INTERNAL_ERROR, MYF(0),
+                 "DDL log: from_name in ALTER TABLE INPLACE event is invalid");
+        break;
+      }
+
       if (!access(from_path, F_OK))             // Does #sql-alter.. exists?
       {
         LEX_CUSTRING version= {ddl_log_entry->uuid, MY_UUID_SIZE};
         /*
-          Temporary .frm file exists.  This means that that the table in
+          Temporary .frm file exists.  This means that the table in
           the storage engine can be of either old or new version.
           If old version, delete the new .frm table and keep the old one.
           If new version, replace the old .frm with the new one.
@@ -3088,13 +3098,15 @@ static bool ddl_log_write(DDL_LOG_STATE *ddl_state,
   error= ((ddl_log_write_entry(ddl_log_entry, &log_entry)) ||
           ddl_log_write_execute_entry(log_entry->entry_pos, 0,
                                       &ddl_state->execute_entry));
-  mysql_mutex_unlock(&LOCK_gdl);
+  DBUG_EXECUTE_IF("ddl_log_write_fail", error= true;);
   if (error)
   {
     if (log_entry)
       ddl_log_release_memory_entry(log_entry);
+    mysql_mutex_unlock(&LOCK_gdl);
     DBUG_RETURN(1);
   }
+  mysql_mutex_unlock(&LOCK_gdl);
   ddl_log_add_entry(ddl_state, log_entry);
   ddl_state->flags|= ddl_log_entry->flags;      // Update cache
   DBUG_RETURN(0);

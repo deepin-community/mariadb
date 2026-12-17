@@ -192,12 +192,6 @@ select * from v1	{
           }
         ]
       }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
-      }
     }
   ]
 }	0	0
@@ -363,12 +357,6 @@ select * from (select * from t1 where t1.a=1)q	{
           }
         ]
       }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
-      }
     }
   ]
 }	0	0
@@ -515,6 +503,23 @@ select * from v2	{
                   ]
                 },
                 {
+                  "materialized_output_cardinality": {
+                    "join_output_cardinality": 1,
+                    "estimation": [
+                      {
+                        "table": "t1",
+                        "steps": [
+                          {
+                            "column": "b",
+                            "cardinality": 2
+                          }
+                        ],
+                        "cardinality": 2
+                      }
+                    ]
+                  }
+                },
+                {
                   "check_split_materialized": {
                     "not_applicable": "no candidate field can be accessed through ref"
                   }
@@ -631,19 +636,6 @@ select * from v2	{
           },
           {
             "make_join_readinfo": []
-          }
-        ]
-      }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": [
-          {
-            "join_execution": {
-              "select_id": 2,
-              "steps": []
-            }
           }
         ]
       }
@@ -791,19 +783,13 @@ explain select * from v2	{
           }
         ]
       }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
-      }
     }
   ]
 }	0	0
 # Non-Mergeable view
 explain select * from v1 ;
 id	select_type	table	type	possible_keys	key	key_len	ref	rows	Extra
-1	PRIMARY	<derived2>	ALL	NULL	NULL	NULL	NULL	10	
+1	PRIMARY	<derived2>	ALL	NULL	NULL	NULL	NULL	4	
 2	DERIVED	t1	ALL	NULL	NULL	NULL	NULL	10	Using temporary; Using filesort
 QUERY	TRACE	MISSING_BYTES_BEYOND_MAX_MEM_SIZE	INSUFFICIENT_PRIVILEGES
 explain select * from v1	{
@@ -909,6 +895,24 @@ explain select * from v1	{
                   ]
                 },
                 {
+                  "materialized_output_cardinality": {
+                    "join_output_cardinality": 10,
+                    "estimation": [
+                      {
+                        "table": "t1",
+                        "steps": [
+                          {
+                            "column": "b",
+                            "cardinality": 4
+                          }
+                        ],
+                        "cardinality": 4
+                      }
+                    ],
+                    "post_group_cardinality": 4
+                  }
+                },
+                {
                   "check_split_materialized": {
                     "not_applicable": "group list has no candidates"
                   }
@@ -953,9 +957,9 @@ explain select * from v1	{
               {
                 "table": "<derived2>",
                 "table_scan": {
-                  "rows": 10,
-                  "read_cost": 0.010103506,
-                  "read_and_compare_cost": 0.010446846
+                  "rows": 4,
+                  "read_cost": 0.010041402,
+                  "read_and_compare_cost": 0.010178738
                 }
               }
             ]
@@ -974,19 +978,19 @@ explain select * from v1	{
                       "considered_access_paths": [
                         {
                           "access_type": "scan",
-                          "rows": 10,
-                          "rows_after_filter": 10,
-                          "rows_out": 10,
-                          "cost": 0.010446846,
+                          "rows": 4,
+                          "rows_after_filter": 4,
+                          "rows_out": 4,
+                          "cost": 0.010178738,
                           "index_only": false,
                           "chosen": true
                         }
                       ],
                       "chosen_access_method": {
                         "type": "scan",
-                        "rows_read": 10,
-                        "rows_out": 10,
-                        "cost": 0.010446846,
+                        "rows_read": 4,
+                        "rows_out": 4,
+                        "cost": 0.010178738,
                         "uses_join_buffering": false
                       }
                     }
@@ -996,15 +1000,15 @@ explain select * from v1	{
               {
                 "plan_prefix": "",
                 "table": "<derived2>",
-                "rows_for_plan": 10,
-                "cost_for_plan": 0.010446846
+                "rows_for_plan": 4,
+                "cost_for_plan": 0.010178738
               }
             ]
           },
           {
             "best_join_order": ["<derived2>"],
-            "rows": 10,
-            "cost": 0.010446846
+            "rows": 4,
+            "cost": 0.010178738
           },
           {
             "attaching_conditions_to_tables": {
@@ -1019,19 +1023,6 @@ explain select * from v1	{
           },
           {
             "make_join_readinfo": []
-          }
-        ]
-      }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": [
-          {
-            "join_execution": {
-              "select_id": 2,
-              "steps": []
-            }
           }
         ]
       }
@@ -1250,6 +1241,7 @@ explain select * from t1,t2 where t1.a=t2.b+2 and t2.a= t1.b	{
                           ],
                           "chosen_access_method": {
                             "type": "ref",
+                            "index": "a",
                             "rows_read": 1,
                             "rows_out": 1,
                             "cost": 0.1821659,
@@ -1305,6 +1297,7 @@ explain select * from t1,t2 where t1.a=t2.b+2 and t2.a= t1.b	{
                           ],
                           "chosen_access_method": {
                             "type": "ref",
+                            "index": "a",
                             "rows_read": 1,
                             "rows_out": 1,
                             "cost": 0.1821659,
@@ -1357,12 +1350,6 @@ explain select * from t1,t2 where t1.a=t2.b+2 and t2.a= t1.b	{
             "make_join_readinfo": []
           }
         ]
-      }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
       }
     }
   ]
@@ -1542,12 +1529,6 @@ EXPLAIN SELECT DISTINCT a FROM t1	{
             "test_if_skip_sort_order": []
           }
         ]
-      }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
       }
     }
   ]
@@ -1799,12 +1780,6 @@ set statement optimizer_scan_setup_cost=0 for EXPLAIN SELECT MIN(d) FROM t1 wher
           }
         ]
       }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
-      }
     }
   ]
 }	0	0
@@ -2031,12 +2006,6 @@ EXPLAIN SELECT id,MIN(a),MAX(a) FROM t1 WHERE a>=20010104e0 GROUP BY id	{
           }
         ]
       }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
-      }
     }
   ]
 }	0	0
@@ -2239,12 +2208,6 @@ EXPLAIN SELECT * FROM t1 WHERE a = 20010104e0 GROUP BY id	{
             "test_if_skip_sort_order": []
           }
         ]
-      }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
       }
     }
   ]
@@ -2498,6 +2461,7 @@ explain  select * from t1 where a=1 and b=2 order by c limit 1	{
                       ],
                       "chosen_access_method": {
                         "type": "ref",
+                        "index": "a_b",
                         "rows_read": 41,
                         "rows_out": 41,
                         "cost": 0.051379171,
@@ -2638,12 +2602,6 @@ explain  select * from t1 where a=1 and b=2 order by c limit 1	{
             ]
           }
         ]
-      }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
       }
     }
   ]
@@ -2824,12 +2782,6 @@ select t1.a from t1 left join t2 on t1.a=t2.a	{
           }
         ]
       }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
-      }
     }
   ]
 }	0	0
@@ -2977,6 +2929,7 @@ explain select * from t1 left join t2 on t2.a=t1.a	{
                           ],
                           "chosen_access_method": {
                             "type": "eq_ref",
+                            "index": "PRIMARY",
                             "rows_read": 1,
                             "rows_out": 1,
                             "cost": 0.007120904,
@@ -3038,12 +2991,6 @@ explain select * from t1 left join t2 on t2.a=t1.a	{
             "make_join_readinfo": []
           }
         ]
-      }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
       }
     }
   ]
@@ -3230,12 +3177,6 @@ explain select t1.a from t1 left join (t2 join t3 on t2.b=t3.b) on t2.a=t1.a and
             "make_join_readinfo": []
           }
         ]
-      }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
       }
     }
   ]
@@ -3614,12 +3555,6 @@ explain extended select * from t1 where a in (select p from t2)	{
           }
         ]
       }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
-      }
     }
   ]
 }	0	0
@@ -3945,6 +3880,7 @@ explain select * from t1 where pk = 2 and a=5 and b=1	{
                       ],
                       "chosen_access_method": {
                         "type": "ref",
+                        "index": "pk_a_b",
                         "rows_read": 1,
                         "rows_out": 1,
                         "cost": 0.000928812,
@@ -3988,12 +3924,6 @@ explain select * from t1 where pk = 2 and a=5 and b=1	{
             "make_join_readinfo": []
           }
         ]
-      }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
       }
     }
   ]
@@ -4130,12 +4060,6 @@ select f1(a) from t1	{
           }
         ]
       }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
-      }
     }
   ]
 }	0	0
@@ -4247,12 +4171,6 @@ select f2(a) from t1	{
           }
         ]
       }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
-      }
     }
   ]
 }	0	0
@@ -4273,7 +4191,7 @@ a
 2
 select length(trace) from INFORMATION_SCHEMA.OPTIMIZER_TRACE;
 length(trace)
-2819
+2728
 set optimizer_trace_max_mem_size=100;
 select * from t1;
 a
@@ -4287,7 +4205,7 @@ select * from t1	{
       "join_preparation": {
         "select_id": 1,
         "steps": [
-        	2719	0
+        	2628	0
 set optimizer_trace_max_mem_size=0;
 select * from t1;
 a
@@ -4295,7 +4213,7 @@ a
 2
 select * from INFORMATION_SCHEMA.OPTIMIZER_TRACE;
 QUERY	TRACE	MISSING_BYTES_BEYOND_MAX_MEM_SIZE	INSUFFICIENT_PRIVILEGES
-select * from t1		2819	0
+select * from t1		2728	0
 drop table t1;
 set optimizer_trace='enabled=off';
 set @@optimizer_trace_max_mem_size= @save_optimizer_trace_max_mem_size;
@@ -4641,6 +4559,7 @@ explain delete t0,t1 from t0, t1 where t0.a=t1.a and t1.a<3	{
                       ],
                       "chosen_access_method": {
                         "type": "range",
+                        "index": "a",
                         "rows_read": 3,
                         "rows_out": 3,
                         "cost": 0.001755494,
@@ -4667,6 +4586,7 @@ explain delete t0,t1 from t0, t1 where t0.a=t1.a and t1.a<3	{
                       ],
                       "chosen_access_method": {
                         "type": "range",
+                        "index": "a",
                         "rows_read": 3,
                         "rows_out": 3,
                         "cost": 0.001755494,
@@ -4709,6 +4629,7 @@ explain delete t0,t1 from t0, t1 where t0.a=t1.a and t1.a<3	{
                           ],
                           "chosen_access_method": {
                             "type": "ref",
+                            "index": "a",
                             "rows_read": 1,
                             "rows_out": 1,
                             "cost": 0.002376836,
@@ -4760,6 +4681,7 @@ explain delete t0,t1 from t0, t1 where t0.a=t1.a and t1.a<3	{
                           ],
                           "chosen_access_method": {
                             "type": "ref",
+                            "index": "a",
                             "rows_read": 1.166666667,
                             "rows_out": 1.166666667,
                             "cost": 0.002392836,
@@ -4812,12 +4734,6 @@ explain delete t0,t1 from t0, t1 where t0.a=t1.a and t1.a<3	{
             "make_join_readinfo": []
           }
         ]
-      }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
       }
     }
   ]
@@ -5039,19 +4955,6 @@ explain select * from (select rand() from t1)q	{
           },
           {
             "make_join_readinfo": []
-          }
-        ]
-      }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": [
-          {
-            "join_execution": {
-              "select_id": 2,
-              "steps": []
-            }
           }
         ]
       }
@@ -5639,12 +5542,6 @@ explain select * from t1 where a in (select t_inner_1.a from t1 t_inner_1, t1 t_
             "make_join_readinfo": []
           }
         ]
-      }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
       }
     }
   ]
@@ -8046,12 +7943,6 @@ t_outer_2.a in (select t_inner_3.a from t2 t_inner_3, t1 t_inner_4)	{
             "make_join_readinfo": []
           }
         ]
-      }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
       }
     }
   ]
@@ -10477,12 +10368,6 @@ t_outer_2.a in (select t_inner_3.a from t2 t_inner_3, t1 t_inner_4)	{
           }
         ]
       }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
-      }
     }
   ]
 }	0	0
@@ -11240,6 +11125,7 @@ JS
                                 "chosen_access_method": 
                                 {
                                     "type": "ref",
+                                    "index": "b",
                                     "rows_read": 1,
                                     "rows_out": 1,
                                     "cost": 0.01901531,
@@ -11486,6 +11372,7 @@ JS
                                 "chosen_access_method": 
                                 {
                                     "type": "ref",
+                                    "index": "a",
                                     "rows_read": 1,
                                     "rows_out": 1,
                                     "cost": 0.01840091,
@@ -11694,19 +11581,13 @@ SELECT 'a\0' LIMIT 0	{
         "select_id": 1,
         "steps": [
           {
-            "expanded_query": "select 'a\0' AS `a\x00` limit 0"
+            "expanded_query": "select 'a\\0' AS `a\\x00` limit 0"
           }
         ]
       }
     },
     {
       "join_optimization": {
-        "select_id": 1,
-        "steps": []
-      }
-    },
-    {
-      "join_execution": {
         "select_id": 1,
         "steps": []
       }
@@ -12095,115 +11976,90 @@ UPDATE t, v SET t.b = t.a, t.a = v.c WHERE v.c < t.a	{
       }
     },
     {
-      "join_execution": {
-        "select_id": 1,
+      "join_optimization": {
+        "select_id": "fake",
         "steps": [
           {
-            "join_execution": {
-              "select_id": 2,
-              "steps": []
-            }
+            "table_dependencies": [
+              {
+                "table": "union",
+                "row_may_be_null": false,
+                "map_bit": 0,
+                "depends_on_map_bits": []
+              }
+            ]
           },
           {
-            "join_execution": {
-              "select_id": 3,
-              "steps": []
-            }
-          },
-          {
-            "join_optimization": {
-              "select_id": "fake",
-              "steps": [
-                {
-                  "table_dependencies": [
-                    {
-                      "table": "union",
-                      "row_may_be_null": false,
-                      "map_bit": 0,
-                      "depends_on_map_bits": []
-                    }
-                  ]
-                },
-                {
-                  "rows_estimation": [
-                    {
-                      "table": "union",
-                      "table_scan": {
-                        "rows": 2,
-                        "read_cost": 0.010020701,
-                        "read_and_compare_cost": 0.010084701
-                      }
-                    }
-                  ]
-                },
-                {
-                  "considered_execution_plans": [
-                    {
-                      "plan_prefix": "",
-                      "get_costs_for_tables": [
-                        {
-                          "best_access_path": {
-                            "table": "union",
-                            "plan_details": {
-                              "record_count": 1
-                            },
-                            "considered_access_paths": [
-                              {
-                                "access_type": "scan",
-                                "rows": 2,
-                                "rows_after_filter": 2,
-                                "rows_out": 2,
-                                "cost": 0.010084701,
-                                "index_only": false,
-                                "chosen": true
-                              }
-                            ],
-                            "chosen_access_method": {
-                              "type": "scan",
-                              "rows_read": 2,
-                              "rows_out": 2,
-                              "cost": 0.010084701,
-                              "uses_join_buffering": false
-                            }
-                          }
-                        }
-                      ]
-                    },
-                    {
-                      "plan_prefix": "",
-                      "table": "union",
-                      "rows_for_plan": 2,
-                      "cost_for_plan": 0.010084701
-                    }
-                  ]
-                },
-                {
-                  "best_join_order": ["union"],
+            "rows_estimation": [
+              {
+                "table": "union",
+                "table_scan": {
                   "rows": 2,
-                  "cost": 0.010084701
-                },
-                {
-                  "attaching_conditions_to_tables": {
-                    "attached_conditions_computation": [],
-                    "attached_conditions_summary": [
-                      {
-                        "table": "union",
-                        "attached_condition": null
+                  "read_cost": 0.010020701,
+                  "read_and_compare_cost": 0.010084701
+                }
+              }
+            ]
+          },
+          {
+            "considered_execution_plans": [
+              {
+                "plan_prefix": "",
+                "get_costs_for_tables": [
+                  {
+                    "best_access_path": {
+                      "table": "union",
+                      "plan_details": {
+                        "record_count": 1
+                      },
+                      "considered_access_paths": [
+                        {
+                          "access_type": "scan",
+                          "rows": 2,
+                          "rows_after_filter": 2,
+                          "rows_out": 2,
+                          "cost": 0.010084701,
+                          "index_only": false,
+                          "chosen": true
+                        }
+                      ],
+                      "chosen_access_method": {
+                        "type": "scan",
+                        "rows_read": 2,
+                        "rows_out": 2,
+                        "cost": 0.010084701,
+                        "uses_join_buffering": false
                       }
-                    ]
+                    }
                   }
-                },
+                ]
+              },
+              {
+                "plan_prefix": "",
+                "table": "union",
+                "rows_for_plan": 2,
+                "cost_for_plan": 0.010084701
+              }
+            ]
+          },
+          {
+            "best_join_order": ["union"],
+            "rows": 2,
+            "cost": 0.010084701
+          },
+          {
+            "attaching_conditions_to_tables": {
+              "attached_conditions_computation": [],
+              "attached_conditions_summary": [
                 {
-                  "make_join_readinfo": []
+                  "table": "union",
+                  "attached_condition": null
                 }
               ]
             }
           },
           {
-            "join_execution": {
-              "select_id": "fake",
-              "steps": []
-            }
+            "make_join_readinfo": []
           }
         ]
       }
@@ -12347,6 +12203,23 @@ exp1	exp2
 ]	1
 DROP TABLE t1;
 #
+# MDEV-30334 Optimizer trace produces invalid JSON with WHERE subquery
+#  Simple code rearrangement to stop it displaying an unsigned int in a String.
+#
+SET optimizer_trace= 'enabled=on';
+CREATE TABLE t1 (id INT PRIMARY KEY);
+INSERT INTO t1 VALUES (1),(2);
+CREATE TABLE t2 (a INT);
+INSERT INTO t2 VALUES (3),(4);
+SELECT * FROM t1 WHERE id < ( SELECT SUM(a) FROM t2 );
+id
+1
+2
+SELECT JSON_VALID(trace) FROM information_schema.optimizer_trace;
+JSON_VALID(trace)
+1
+DROP TABLE t1, t2;
+#
 # End of 10.4 tests
 #
 set optimizer_trace='enabled=on';
@@ -12457,12 +12330,6 @@ select count(*) from seq_1_to_10000000	{
             "make_join_readinfo": []
           }
         ]
-      }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
       }
     }
   ]
@@ -12871,6 +12738,7 @@ json_detailed(json_extract(trace, '$**.choose_best_splitting'))
                                     "chosen_access_method": 
                                     {
                                         "type": "ref",
+                                        "index": "idx_a",
                                         "rows_read": 1.8367,
                                         "rows_out": 1.8367,
                                         "cost": 0.002051185,
@@ -12952,6 +12820,195 @@ left(trace, 100)
         
 set optimizer_trace='enabled=off';
 # End of 10.6 tests
+#
+# MDEV-36461: Remove join_execution nodes and add range_check_for_each_record when appropriate
+#
+create table t1 (a int, b int);
+insert into t1 values (1, 999),(999, 1),(987,987);
+create table t2 (a int, b int, index(a),index(b));
+insert into t2 select seq, seq from seq_1_to_1000;
+create table t3 (a int);
+insert into t3 select seq from seq_1_to_2;
+set optimizer_trace='enabled=on';
+analyze
+select 
+(
+select count(*) 
+from t1, t2 
+where t2.a<t1.a and t2.b<t1.b and t2.b+t1.a>t3.a
+) as SUBQ, a 
+from t3;
+id	select_type	table	type	possible_keys	key	key_len	ref	rows	r_rows	filtered	r_filtered	Extra
+1	PRIMARY	t3	ALL	NULL	NULL	NULL	NULL	2	2.00	100.00	100.00	
+2	DEPENDENT SUBQUERY	t1	ALL	NULL	NULL	NULL	NULL	3	3.00	100.00	100.00	
+2	DEPENDENT SUBQUERY	t2	ALL	a,b	NULL	NULL	NULL	1000	333.33	100.00	98.60	Range checked for each record (index map: 0x3)
+# The trace must contain 6 objects with select_id 2 and
+# loop varying from 1..2 for each of the 3 ranges from t1:
+set @trace=(select trace from information_schema.optimizer_trace);
+set @trace=(select json_extract(@trace, '$**.range-checked-for-each-record'));
+set @trace=json_replace(@trace, '$[0].rows_estimation[0].range_analysis','REPLACED');
+set @trace=json_replace(@trace, '$[1].rows_estimation[0].range_analysis','REPLACED');
+set @trace=json_replace(@trace, '$[2].rows_estimation[0].range_analysis','REPLACED');
+set @trace=json_replace(@trace, '$[3].rows_estimation[0].range_analysis','REPLACED');
+set @trace=json_replace(@trace, '$[4].rows_estimation[0].range_analysis','REPLACED');
+set @trace=json_replace(@trace, '$[5].rows_estimation[0].range_analysis','REPLACED');
+select json_detailed(@trace) as TRACE;
+TRACE
+[
+    {
+        "select_id": 2,
+        "loop": 1,
+        "rows_estimation": 
+        [
+            {
+                "table": "t2",
+                "range_analysis": "REPLACED"
+            }
+        ]
+    },
+    {
+        "select_id": 2,
+        "loop": 1,
+        "rows_estimation": 
+        [
+            {
+                "table": "t2",
+                "range_analysis": "REPLACED"
+            }
+        ]
+    },
+    {
+        "select_id": 2,
+        "loop": 1,
+        "rows_estimation": 
+        [
+            {
+                "table": "t2",
+                "range_analysis": "REPLACED"
+            }
+        ]
+    },
+    {
+        "select_id": 2,
+        "loop": 2,
+        "rows_estimation": 
+        [
+            {
+                "table": "t2",
+                "range_analysis": "REPLACED"
+            }
+        ]
+    },
+    {
+        "select_id": 2,
+        "loop": 2,
+        "rows_estimation": 
+        [
+            {
+                "table": "t2",
+                "range_analysis": "REPLACED"
+            }
+        ]
+    },
+    {
+        "select_id": 2,
+        "loop": 2,
+        "rows_estimation": 
+        [
+            {
+                "table": "t2",
+                "range_analysis": "REPLACED"
+            }
+        ]
+    }
+]
+# The trace must be empty:
+select json_detailed(json_extract(trace, '$**.join_execution'))
+from information_schema.optimizer_trace;
+json_detailed(json_extract(trace, '$**.join_execution'))
+NULL
+select
+(
+select count(*)
+from t1, t2
+where t2.a+1<t1.a and t2.b+1<t1.b and t2.b+t1.a>t3.a
+) as SUBQ, a
+from t3;
+SUBQ	a
+985	1
+985	2
+# The trace must be empty:
+select json_detailed(json_extract(trace, '$**.range-checked-for-each-record')) as TRACE
+from information_schema.optimizer_trace;
+TRACE
+NULL
+# The trace must be empty:
+select json_detailed(json_extract(trace, '$**.join_execution'))
+from information_schema.optimizer_trace;
+json_detailed(json_extract(trace, '$**.join_execution'))
+NULL
+set optimizer_trace='enabled=off';
+drop table t1,t2,t3;
+#
+# MDEV-30354: Fix JSON escaping in optimizer trace output
+#
+set @saved_optimizer_trace=@@optimizer_trace;
+set optimizer_trace='enabled=on';
+# Test 1: Simple double quotes
+SELECT LENGTH("a");
+LENGTH("a")
+1
+SELECT json_valid(trace) AS valid_json, json_detailed(json_extract(trace,'$**.expanded_query')) AS expanded_query FROM information_schema.optimizer_trace;
+valid_json	expanded_query
+1	["select octet_length('a') AS `LENGTH(\"a\")`"]
+# Test 2: Nested quotes
+SELECT LENGTH("a\"b");
+LENGTH("a\"b")
+3
+SELECT json_valid(trace) AS valid_json, json_detailed(json_extract(trace,'$**.expanded_query')) FROM information_schema.optimizer_trace;
+valid_json	json_detailed(json_extract(trace,'$**.expanded_query'))
+1	["select octet_length('a\"b') AS `LENGTH(\"a\\\"b\")`"]
+# Test 3: Special characters with quotes
+SELECT LENGTH("a\n\"b\t\"c");
+LENGTH("a\n\"b\t\"c")
+7
+SELECT json_valid(trace) AS valid_json, json_detailed(json_extract(trace,'$**.expanded_query')) FROM information_schema.optimizer_trace;
+valid_json	json_detailed(json_extract(trace,'$**.expanded_query'))
+1	["select octet_length('a\\n\"b\\t\"c') AS `LENGTH(\"a\\n\\\"b\\t\\\"c\")`"]
+# Test 4: New line
+SELECT COLUMN_JSON(COLUMN_CREATE("foo", "New
+line" AS CHAR));
+COLUMN_JSON(COLUMN_CREATE("foo", "New
+line" AS CHAR))
+{"foo":"New\u000Aline"}
+SELECT json_valid(trace) AS valid_json, json_detailed(json_extract(trace,'$**.expanded_query')) FROM information_schema.optimizer_trace;
+valid_json	json_detailed(json_extract(trace,'$**.expanded_query'))
+1	["select column_json(column_create('foo','New\\nline' AS char charset latin1 collate latin1_swedish_ci )) AS `COLUMN_JSON(COLUMN_CREATE(\"foo\", \"New\nline\" AS CHAR))`"]
+# Test 5: Backslashes
+SELECT LENGTH("a\\b");
+LENGTH("a\\b")
+3
+SELECT json_valid(trace) AS valid_json, json_detailed(json_extract(trace,'$**.expanded_query')) FROM information_schema.optimizer_trace;
+valid_json	json_detailed(json_extract(trace,'$**.expanded_query'))
+1	["select octet_length('a\\\\b') AS `LENGTH(\"a\\\\b\")`"]
+# Test 6: JSON functions
+SELECT JSON_EXTRACT('{"key":"value"}', "$.key");
+JSON_EXTRACT('{"key":"value"}', "$.key")
+"value"
+SELECT json_valid(trace) AS valid_json, json_detailed(json_extract(trace,'$**.expanded_query')) FROM information_schema.optimizer_trace;
+valid_json	json_detailed(json_extract(trace,'$**.expanded_query'))
+1	["select json_extract('{\"key\":\"value\"}','$.key') AS `JSON_EXTRACT('{\"key\":\"value\"}', \"$.key\")`"]
+# Test 7: Failed escape due to illegal symbol
+SET NAMES utf8mb4;
+SELECT "𝄞" AS x;
+x
+𝄞
+SELECT json_valid(trace) AS valid_json, json_detailed(json_extract(trace,'$**.expanded_query')) FROM information_schema.optimizer_trace;
+valid_json	json_detailed(json_extract(trace,'$**.expanded_query'))
+1	["Error: failed to escape query string for JSON output"]
+SET NAMES DEFAULT;
+set optimizer_trace=@saved_optimizer_trace;
+# End of 10.11 tests
 #
 # Testing of records_out
 #
@@ -13166,6 +13223,7 @@ explain select * from t1 where a<10 and b between 10 and 50 and c < 10	{
                       ],
                       "chosen_access_method": {
                         "type": "range",
+                        "index": "a",
                         "rows_read": 0.189,
                         "rows_out": 0.017766,
                         "cost": 0.006364199,
@@ -13262,12 +13320,6 @@ explain select * from t1 where a<10 and b between 10 and 50 and c < 10	{
             ]
           }
         ]
-      }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
       }
     }
   ]
@@ -13734,12 +13786,6 @@ explain format=json select * from three, t1 where t1.a=three.a and t1.b<5000 and
             "make_join_readinfo": []
           }
         ]
-      }
-    },
-    {
-      "join_execution": {
-        "select_id": 1,
-        "steps": []
       }
     }
   ]

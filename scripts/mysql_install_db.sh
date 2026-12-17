@@ -130,7 +130,7 @@ link_to_help()
 {
   echo
   echo "The latest information about mariadb-install-db is available at"
-  echo "https://mariadb.com/kb/en/installing-system-tables-mysql_install_db"
+  echo "https://mariadb.com/docs/server/clients-and-utilities/deployment-tools/mariadb-install-db"
 }
 
 parse_arg()
@@ -673,7 +673,7 @@ then
     echo
     echo "Two all-privilege accounts were created."
     echo "One is root@localhost, it has no password, but you need to"
-    echo "be system 'root' user to connect. Use, for example, sudo mysql"
+    echo "be system 'root' user to connect. Use, for example, sudo mariadb"
     echo "The second is $auth_root_socket_user@localhost, it has no password either, but"
     echo "you need to be the system '$auth_root_socket_user' user to connect."
     echo "After connecting you can set the password, if you would need to be"
@@ -681,7 +681,7 @@ then
   fi
 
   echo
-  echo "See the MariaDB Knowledgebase at https://mariadb.com/kb"
+  echo "See the MariaDB Documentation at https://mariadb.com/docs"
 
   if test "$in_rpm" -eq 0
   then

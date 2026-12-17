@@ -6,19 +6,19 @@ Since Debian trixie all files need to be installed into their canonical
 location under /usr.
 
 Origin: https://bugs.debian.org/cgi-bin/bugreport.cgi?bug=1061348
-Forwarded: no
+Forwarded: https://github.com/MariaDB/server/pull/4065
 ---
  cmake/install_layout.cmake | 4 ++--
  1 file changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/cmake/install_layout.cmake b/cmake/install_layout.cmake
-index eb96967..3be0498 100644
+index a185073..4a418b2 100644
 --- a/cmake/install_layout.cmake
 +++ b/cmake/install_layout.cmake
-@@ -194,10 +194,10 @@ SET(INSTALL_SUPPORTFILESDIR_DEB         "share/mariadb")
- SET(INSTALL_MYSQLDATADIR_DEB            "/var/lib/mysql")
+@@ -199,10 +199,10 @@ SET(INSTALL_MYSQLDATADIR_DEB            "/var/lib/mysql")
  
- SET(INSTALL_UNIX_ADDRDIR_DEB            "/run/mysqld/mysqld.sock")
+ SET(INSTALL_RUNDIR_DEB                  "/run")
+ SET(INSTALL_UNIX_ADDRDIR_DEB            "${INSTALL_RUNDIR_DEB}/mysqld/mysqld.sock")
 -SET(INSTALL_SYSTEMD_UNITDIR_DEB         "/lib/systemd/system")
 +SET(INSTALL_SYSTEMD_UNITDIR_DEB         "/usr/lib/systemd/system")
  SET(INSTALL_SYSTEMD_SYSUSERSDIR_DEB     "/usr/lib/sysusers.d")

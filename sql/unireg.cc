@@ -33,6 +33,7 @@
 #include "create_options.h"
 #include "discover.h"
 #include <m_ctype.h>
+#include "strfunc.h"                            // typelib_with_0x00
 
 #define FCOMP			17		/* Bytes for a packed field */
 
@@ -288,9 +289,8 @@ LEX_CUSTRING build_frm_image(THD *thd, const LEX_CSTRING &table,
   DBUG_ENTER("build_frm_image");
 
  /* If fixed row records, we need one bit to check for deleted rows */
-  if (!(create_info->table_options & HA_OPTION_PACK_RECORD))
-    create_info->null_bits++;
-  data_offset= (create_info->null_bits + 7) / 8;
+  bool need_deleted_bit= !(create_info->table_options & HA_OPTION_PACK_RECORD);
+  data_offset= (create_info->null_bits + need_deleted_bit + 7) / 8;
 
   error= pack_vcols(thd, &vcols,
                     create_fields, create_info->check_constraint_list);
@@ -685,11 +685,6 @@ static uint pack_keys(uchar *keybuff, uint key_count, KEY *keyinfo,
                         key->flags, key->user_defined_key_parts,
                         key->key_part));
 
-    /* For SPATIAL, FULLTEXT and HASH indexes (anything other than B-tree),
-       ignore the ASC/DESC attribute of columns. */
-    const uchar ha_reverse_sort= key->algorithm > HA_KEY_ALG_BTREE
-                                 ? 0 : HA_REVERSE_SORT;
-
     for (key_part=key->key_part,key_part_end=key_part+key->user_defined_key_parts ;
 	 key_part != key_part_end ;
 	 key_part++)
@@ -702,14 +697,17 @@ static uint pack_keys(uchar *keybuff, uint key_count, KEY *keyinfo,
       int2store(pos,key_part->fieldnr+1+FIELD_NAME_USED);
       offset= (uint) (key_part->offset+data_offset+1);
       int2store(pos+2, offset);
-      key_part->key_part_flag &= ha_reverse_sort;
+      key_part->key_part_flag &= HA_REVERSE_SORT;
+      /* DESC can be set only for BTREE indexes */
+      DBUG_ASSERT(key_part->key_part_flag == 0 ||
+                  key->algorithm <= HA_KEY_ALG_BTREE);
       pos[4]= (uchar)(key_part->key_part_flag);
       int2store(pos+5,key_part->key_type);
       int2store(pos+7,key_part->length);
       pos+=9;
     }
   }
-	/* Save keynames */
+  /* Save keynames */
   keyname_pos=pos;
   *pos++=(uchar) NAMES_SEP_CHAR;
   for (key=keyinfo ; key != end ; key++)
@@ -785,7 +783,7 @@ static bool pack_expression(String *buf, Virtual_column_info *vcol,
     my_error(ER_EXPRESSION_IS_TOO_BIG, MYF(0), vcol_type_name(type));
     return 1;
   }
-  int2store(buf->ptr() + len_off, expr_len);
+  int2store(const_cast<char *>(buf->ptr() + len_off), expr_len);
   return 0;
 }
 
@@ -897,13 +895,17 @@ static bool pack_header(THD *thd, uchar *forminfo,
     if (field->typelib())
     {
       uint old_int_count=int_count;
+      bool typelib_with_z= typelib_with_0x00(*field->typelib());
 
-      if (field->charset->mbminlen > 1)
+      if (field->charset->mbminlen > 1 || typelib_with_z)
       {
         TYPELIB *tmpint;
+        if (typelib_with_z && field->charset->mbminlen == 1)
+          field->pack_flag|= FIELDFLAG_FRM_HEX_ENCODED_TYPELIB;
         /* 
           Escape UCS2 intervals using HEX notation to avoid
           problems with delimiters between enum elements.
+          Do the same for single byte intervals with 0x00 characters.
           As the original representation is still needed in 
           the function make_empty_rec to create a record of
           filled with default values it is saved in save_interval
@@ -1178,7 +1180,7 @@ static bool make_empty_rec_store_default(THD *thd, Field *regfield,
     }
     return false;
   }
-  regfield->make_empty_rec_reset(thd);
+  regfield->make_empty_rec_reset();
   return false;
 }
 

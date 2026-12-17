@@ -45,9 +45,6 @@ Created 3/26/1996 Heikki Tuuri
 trx_sys_t		trx_sys;
 
 #ifdef UNIV_DEBUG
-/* Flag to control TRX_RSEG_N_SLOTS behavior debugging. */
-uint	trx_rseg_n_slots_debug = 0;
-
 void rw_trx_hash_t::validate_element(trx_t *trx)
 {
   ut_ad(!trx->read_only || !trx->rsegs.m_redo.rseg);
@@ -111,7 +108,7 @@ static
 void
 trx_sysf_get_n_rseg_slots()
 {
-	mtr_t		mtr;
+	mtr_t mtr{nullptr};
 	mtr.start();
 
 	srv_available_undo_logs = 0;
@@ -171,6 +168,7 @@ void trx_sys_t::create()
   m_initialised= true;
   trx_list.create();
   rw_trx_hash.init();
+  rw_trx_ids.create();
   for (auto &rseg : temp_rsegs)
     rseg.init(nullptr, FIL_NULL);
   for (auto &rseg : rseg_array)
@@ -251,7 +249,7 @@ bool trx_sys_t::find_same_or_older_low(trx_t *trx, trx_id_t id) noexcept
 static trx_rseg_t *trx_rseg_create(uint32_t space_id)
 {
   trx_rseg_t *rseg= nullptr;
-  mtr_t mtr;
+  mtr_t mtr{nullptr};
 
   mtr.start();
 
@@ -364,6 +362,7 @@ trx_sys_t::close()
 	}
 
 	rw_trx_hash.destroy();
+	rw_trx_ids.destroy();
 
 	/* There can't be any active transactions. */
 	for (auto& rseg : temp_rsegs) rseg.destroy();

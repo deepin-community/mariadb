@@ -1,0 +1,52 @@
+From: =?utf-8?b?T3R0byBLZWvDpGzDpGluZW4=?= <otto@debian.org>
+Date: Thu, 7 Aug 2025 21:30:51 -0700
+Subject: Suppress native AIO warning introduced in 10.8.3
+
+Upstream a87bb96 introduced a new warning, visible at least on all ppc64el and
+s390x builds which makes the post-build mariadb-test-test fail:
+
+    [Warning] InnoDB: native AIO failed: falling back to
+    innodb_use_native_aio=OFF
+
+The case of this is the ci environment only where there is insufficent
+fs.aio-max-nr configured. A such we are adding a suppression to the
+mtr only. The warning is valuable for users. Upstream MDEV-37411 has
+added a io_setup as a warning, which will fail in the CI environment,
+so we're pre-emptively suppressing this warning too.
+
+Unlike upstream MariaDB, in Debian we removed libaio for Linux on
+MariaDB 10.6+ in 612630c6 and completely in 1d648d6f. This was re-added
+by upstream with a system variable innodb_linux_aio to control, and
+automated fallback. As such we're re-adding it back too.
+
+With liburing still seccomp filterer in container environments having
+a libaio fallback is more valuable than the threads implementation of
+last resort.
+
+Edited & Updated: Daniel Black <daniel@mariabdb.org>
+
+Upstream rejected this with the conclusion, is that it will start working in
+Debian/Salsa/Ubuntu/Launchpad once the Linux kernel is new enough to handle the
+I/O calls and fallbacks properly, or once the CI system increases the value of
+/proc/sys/fs/aio-max-nr to 1 million or so, to allow multiple parallel MariaDB
+servers (as started by mariadb-test-run) each have enough quota for native AIO
+to work.
+
+Forwarded: https://jira.mariadb.org/browse/MDEV-37411 (rejected)
+---
+ mysql-test/mariadb-test-run.pl | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/mysql-test/mariadb-test-run.pl b/mysql-test/mariadb-test-run.pl
+index 19084b3..a8de2ea 100755
+--- a/mysql-test/mariadb-test-run.pl
++++ b/mysql-test/mariadb-test-run.pl
+@@ -4509,6 +4509,8 @@ sub extract_warning_lines ($$) {
+      qr/error .*connecting to master/,
+      qr/InnoDB: Dumping buffer pool.*/,
+      qr/InnoDB: Buffer pool.*/,
++     qr/io_setup(%d) returned.*/,
++     qr/InnoDB: native AIO failed: falling back to innodb_use_native_aio=OFF/,
+      qr/InnoDB: Could not free any blocks in the buffer pool!/,
+      qr/InnoDB: innodb_open_files .* should not be greater than/,
+      qr/InnoDB: Trying to delete tablespace.*but there are.*pending/,

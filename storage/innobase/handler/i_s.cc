@@ -180,11 +180,7 @@ static bool trx_i_s_common_fill_table(THD *thd, TABLE_LIST *tables)
   RETURN_IF_INNODB_NOT_STARTED(tables->schema_table_name.str);
 
   /* update the cache */
-  trx_i_s_cache_start_write(trx_i_s_cache);
-  trx_i_s_possibly_fetch_data_into_cache(trx_i_s_cache);
-  trx_i_s_cache_end_write(trx_i_s_cache);
-
-  if (trx_i_s_cache_is_truncated(trx_i_s_cache))
+  if (trx_i_s_possibly_fetch_data_into_cache())
     sql_print_warning("InnoDB: Data in %.*s truncated due to memory limit"
                       " of %u bytes",
                       int(tables->schema_table_name.length),
@@ -272,6 +268,8 @@ static const LEX_CSTRING isolation_level_values[] =
 };
 
 static TypelibBuffer<4> isolation_level_values_typelib(isolation_level_values);
+
+PRAGMA_DISABLE_CHECK_STACK_FRAME
 
 namespace Show {
 
@@ -371,22 +369,20 @@ static int fill_innodb_trx_from_cache(THD *thd, TABLE_LIST *tables, Item*)
 
 	struct cache
 	{
-		cache() { trx_i_s_cache_start_read(trx_i_s_cache); }
-		~cache() { trx_i_s_cache_end_read(trx_i_s_cache); }
+		cache() { trx_i_s_cache_start_read(); }
+		~cache() { trx_i_s_cache_end_read(); }
 	} c;
 
 	Field** fields = tables->table->field;
 
-	rows_num = trx_i_s_cache_get_rows_used(trx_i_s_cache,
-					       I_S_INNODB_TRX);
+	rows_num = trx_i_s_cache_get_rows_used(I_S_INNODB_TRX);
 
 	for (i = 0; i < rows_num; i++) {
 
 		i_s_trx_row_t*	row;
 
 		row = (i_s_trx_row_t*)
-			trx_i_s_cache_get_nth_row(
-				trx_i_s_cache, I_S_INNODB_TRX, i);
+			trx_i_s_cache_get_nth_row(I_S_INNODB_TRX, i);
 
 		/* trx_id */
 		OK(fields[IDX_TRX_ID]->store(row->trx_id, true));
@@ -652,14 +648,13 @@ fill_innodb_locks_from_cache(
 
 	struct cache
 	{
-		cache() { trx_i_s_cache_start_read(trx_i_s_cache); }
-		~cache() { trx_i_s_cache_end_read(trx_i_s_cache); }
+		cache() { trx_i_s_cache_start_read(); }
+		~cache() { trx_i_s_cache_end_read(); }
 	} c;
 
 	Field** fields = tables->table->field;
 
-	rows_num = trx_i_s_cache_get_rows_used(trx_i_s_cache,
-					       I_S_INNODB_LOCKS);
+	rows_num = trx_i_s_cache_get_rows_used(I_S_INNODB_LOCKS);
 
 	for (i = 0; i < rows_num; i++) {
 
@@ -668,8 +663,7 @@ fill_innodb_locks_from_cache(
 		const char*		bufend;
 
 		row = (i_s_locks_row_t*)
-			trx_i_s_cache_get_nth_row(
-				trx_i_s_cache, I_S_INNODB_LOCKS, i);
+			trx_i_s_cache_get_nth_row(I_S_INNODB_LOCKS, i);
 
 		/* lock_id */
 		trx_i_s_create_lock_id(row, lock_id, sizeof(lock_id));
@@ -827,22 +821,20 @@ fill_innodb_lock_waits_from_cache(
 
 	struct cache
 	{
-		cache() { trx_i_s_cache_start_read(trx_i_s_cache); }
-		~cache() { trx_i_s_cache_end_read(trx_i_s_cache); }
+		cache() { trx_i_s_cache_start_read(); }
+		~cache() { trx_i_s_cache_end_read(); }
 	} c;
 
 	Field** fields = tables->table->field;
 
-	rows_num = trx_i_s_cache_get_rows_used(trx_i_s_cache,
-					       I_S_INNODB_LOCK_WAITS);
+	rows_num = trx_i_s_cache_get_rows_used(I_S_INNODB_LOCK_WAITS);
 
 	for (i = 0; i < rows_num; i++) {
 
 		i_s_lock_waits_row_t*	row;
 
 		row = (i_s_lock_waits_row_t*)
-			trx_i_s_cache_get_nth_row(
-				trx_i_s_cache, I_S_INNODB_LOCK_WAITS, i);
+			trx_i_s_cache_get_nth_row(I_S_INNODB_LOCK_WAITS, i);
 
 		/* requesting_trx_id */
 		OK(fields[IDX_REQUESTING_TRX_ID]->store(
@@ -1150,6 +1142,7 @@ struct st_maria_plugin	i_s_innodb_cmp_reset =
 	MariaDB_PLUGIN_MATURITY_STABLE
 };
 
+PRAGMA_DISABLE_CHECK_STACK_FRAME_EXTRA
 
 namespace Show {
 /* Fields of the dynamic tables
@@ -2223,7 +2216,7 @@ i_s_fts_deleted_generic_fill(
 		DBUG_RETURN(0);
 	} else if (!dict_table_has_fts_index(user_table)
 		   || !user_table->is_readable()) {
-		dict_table_close(user_table, false, thd, mdl_ticket);
+		dict_table_close(user_table, thd, mdl_ticket);
 		DBUG_RETURN(0);
 	}
 
@@ -2238,7 +2231,7 @@ i_s_fts_deleted_generic_fill(
 
 	fts_table_fetch_doc_ids(trx, &fts_table, deleted);
 
-	dict_table_close(user_table, false, thd, mdl_ticket);
+	dict_table_close(user_table, thd, mdl_ticket);
 
 	trx->free();
 
@@ -2571,7 +2564,7 @@ i_s_fts_index_cache_fill(
 	}
 
 	if (!user_table->fts || !user_table->fts->cache) {
-		dict_table_close(user_table, false, thd, mdl_ticket);
+		dict_table_close(user_table, thd, mdl_ticket);
 		DBUG_RETURN(0);
 	}
 
@@ -2596,7 +2589,7 @@ i_s_fts_index_cache_fill(
 	}
 
 	mysql_mutex_unlock(&cache->lock);
-	dict_table_close(user_table, false, thd, mdl_ticket);
+	dict_table_close(user_table, thd, mdl_ticket);
 
 	DBUG_RETURN(ret);
 }
@@ -3013,7 +3006,7 @@ i_s_fts_index_table_fill(
 		}
 	}
 
-	dict_table_close(user_table, false, thd, mdl_ticket);
+	dict_table_close(user_table, thd, mdl_ticket);
 
 	ut_free(conv_str.f_str);
 
@@ -3138,7 +3131,7 @@ i_s_fts_config_fill(
 	}
 
 	if (!dict_table_has_fts_index(user_table)) {
-		dict_table_close(user_table, false, thd, mdl_ticket);
+		dict_table_close(user_table, thd, mdl_ticket);
 		DBUG_RETURN(0);
 	}
 
@@ -3195,7 +3188,7 @@ i_s_fts_config_fill(
 
 	fts_sql_commit(trx);
 
-	dict_table_close(user_table, false, thd, mdl_ticket);
+	dict_table_close(user_table, thd, mdl_ticket);
 
 	trx->free();
 
@@ -3381,7 +3374,7 @@ static int i_s_innodb_stats_fill(THD *thd, TABLE_LIST * tables, Item *)
 		DBUG_RETURN(0);
 	}
 
-	buf_stats_get_pool_info(&info);
+	buf_pool.get_info(&info);
 
 	table = tables->table;
 
@@ -3925,87 +3918,37 @@ and fetch information to information schema tables: INNODB_BUFFER_PAGE.
 @return 0 on success, 1 on failure */
 static int i_s_innodb_buffer_page_fill(THD *thd, TABLE_LIST *tables, Item *)
 {
-	int			status	= 0;
-	mem_heap_t*		heap;
+  DBUG_ENTER("i_s_innodb_buffer_page_fill");
+  RETURN_IF_INNODB_NOT_STARTED(tables->schema_table_name.str);
 
-	DBUG_ENTER("i_s_innodb_buffer_page_fill");
+  /* deny access to user without PROCESS privilege */
+  if (check_global_access(thd, PROCESS_ACL))
+    DBUG_RETURN(0);
 
-	RETURN_IF_INNODB_NOT_STARTED(tables->schema_table_name.str);
+  int status;
+  buf_page_info_t *b=
+    static_cast<buf_page_info_t*>(my_malloc(PSI_INSTRUMENT_ME,
+                                            MAX_BUF_INFO_CACHED * sizeof *b,
+                                            MYF(MY_WME)));
+  if (!b)
+    DBUG_RETURN(1);
+  for (size_t j= 0;;)
+  {
+    memset((void*) b, 0, MAX_BUF_INFO_CACHED * sizeof *b);
+    mysql_mutex_lock(&buf_pool.mutex);
+    const size_t N= buf_pool.curr_size();
+    const size_t n= std::min<size_t>(N, MAX_BUF_INFO_CACHED);
+    for (size_t i= 0; i < n && j < N; i++, j++)
+      i_s_innodb_buffer_page_get_info(&buf_pool.get_nth_page(j)->page, j,
+                                      &b[i]);
 
-	/* deny access to user without PROCESS privilege */
-	if (check_global_access(thd, PROCESS_ACL)) {
-		DBUG_RETURN(0);
-	}
-
-	heap = mem_heap_create(10000);
-
-	for (ulint n = 0;
-	     n < ut_min(buf_pool.n_chunks, buf_pool.n_chunks_new); n++) {
-		const buf_block_t*	block;
-		ulint			n_blocks;
-		buf_page_info_t*	info_buffer;
-		ulint			num_page;
-		ulint			mem_size;
-		ulint			chunk_size;
-		ulint			num_to_process = 0;
-		ulint			block_id = 0;
-
-		/* Get buffer block of the nth chunk */
-		block = buf_pool.chunks[n].blocks;
-		chunk_size = buf_pool.chunks[n].size;
-		num_page = 0;
-
-		while (chunk_size > 0) {
-			/* we cache maximum MAX_BUF_INFO_CACHED number of
-			buffer page info */
-			num_to_process = ut_min(chunk_size,
-				(ulint)MAX_BUF_INFO_CACHED);
-
-			mem_size = num_to_process * sizeof(buf_page_info_t);
-
-			/* For each chunk, we'll pre-allocate information
-			structures to cache the page information read from
-			the buffer pool. Doing so before obtain any mutex */
-			info_buffer = (buf_page_info_t*) mem_heap_zalloc(
-				heap, mem_size);
-
-			/* Obtain appropriate mutexes. Since this is diagnostic
-			buffer pool info printout, we are not required to
-			preserve the overall consistency, so we can
-			release mutex periodically */
-			mysql_mutex_lock(&buf_pool.mutex);
-
-			/* GO through each block in the chunk */
-			for (n_blocks = num_to_process; n_blocks--; block++) {
-				i_s_innodb_buffer_page_get_info(
-					&block->page, block_id,
-					info_buffer + num_page);
-				block_id++;
-				num_page++;
-			}
-
-			mysql_mutex_unlock(&buf_pool.mutex);
-
-			/* Fill in information schema table with information
-			just collected from the buffer chunk scan */
-			status = i_s_innodb_buffer_page_fill(
-				thd, tables, info_buffer,
-				num_page);
-
-			/* If something goes wrong, break and return */
-			if (status) {
-				break;
-			}
-
-			mem_heap_empty(heap);
-			chunk_size -= num_to_process;
-			num_page = 0;
-		}
-	}
-
-	mem_heap_free(heap);
-
-	DBUG_RETURN(status);
+    mysql_mutex_unlock(&buf_pool.mutex);
+    status= i_s_innodb_buffer_page_fill(thd, tables, b, n);
+    if (status || j >= N)
+      break;
+  }
+  my_free(b);
+  DBUG_RETURN(status);
 }
 
 /*******************************************************************//**
@@ -4582,10 +4525,6 @@ i_s_sys_tables_fill_table(
 	TABLE_LIST*	tables,	/*!< in/out: tables to fill */
 	Item*		)	/*!< in: condition (not used) */
 {
-	btr_pcur_t	pcur;
-	mtr_t		mtr;
-	int		err = 0;
-
 	DBUG_ENTER("i_s_sys_tables_fill_table");
 	RETURN_IF_INNODB_NOT_STARTED(tables->schema_table_name.str);
 
@@ -4593,6 +4532,10 @@ i_s_sys_tables_fill_table(
 	if (check_global_access(thd, PROCESS_ACL)) {
 		DBUG_RETURN(0);
 	}
+
+	btr_pcur_t	pcur;
+	mtr_t		mtr{thd_to_trx(thd)};
+	int		err = 0;
 
 	mtr.start();
 	dict_sys.lock(SRW_LOCK_CALL);
@@ -4765,9 +4708,9 @@ i_s_dict_fill_sys_tablestats(THD* thd, dict_table_t *table,
 
     OK(field_store_string(fields[SYS_TABLESTATS_NAME],
                           table->name.m_name));
-    OK(fields[SYS_TABLESTATS_INIT]->store(table->stat_initialized, true));
+    OK(fields[SYS_TABLESTATS_INIT]->store(table->stat_initialized(), true));
 
-    if (table->stat_initialized)
+    if (table->stat_initialized())
     {
       OK(fields[SYS_TABLESTATS_NROW]->store(table->stat_n_rows, true));
 
@@ -4811,11 +4754,6 @@ i_s_sys_tables_fill_table_stats(
 	TABLE_LIST*	tables,	/*!< in/out: tables to fill */
 	Item*		)	/*!< in: condition (not used) */
 {
-	btr_pcur_t	pcur;
-	const rec_t*	rec;
-	mtr_t		mtr;
-	int		err = 0;
-
 	DBUG_ENTER("i_s_sys_tables_fill_table_stats");
 	RETURN_IF_INNODB_NOT_STARTED(tables->schema_table_name.str);
 
@@ -4823,6 +4761,11 @@ i_s_sys_tables_fill_table_stats(
 	if (check_global_access(thd, PROCESS_ACL)) {
 		DBUG_RETURN(0);
 	}
+
+	btr_pcur_t	pcur;
+	const rec_t*	rec;
+	mtr_t		mtr{thd_to_trx(thd)};
+	int		err = 0;
 
 	mtr.start();
 	dict_sys.lock(SRW_LOCK_CALL);
@@ -5033,12 +4976,6 @@ i_s_sys_indexes_fill_table(
 	TABLE_LIST*	tables,	/*!< in/out: tables to fill */
 	Item*		)	/*!< in: condition (not used) */
 {
-	btr_pcur_t		pcur;
-	const rec_t*		rec;
-	mem_heap_t*		heap;
-	mtr_t			mtr;
-	int			err = 0;
-
 	DBUG_ENTER("i_s_sys_indexes_fill_table");
 	RETURN_IF_INNODB_NOT_STARTED(tables->schema_table_name.str);
 
@@ -5046,6 +4983,12 @@ i_s_sys_indexes_fill_table(
 	if (check_global_access(thd, PROCESS_ACL)) {
 		DBUG_RETURN(0);
 	}
+
+	btr_pcur_t		pcur;
+	const rec_t*		rec;
+	mem_heap_t*		heap;
+	mtr_t			mtr{thd_to_trx(thd)};
+	int			err = 0;
 
 	heap = mem_heap_create(1000);
 	dict_sys.lock(SRW_LOCK_CALL);
@@ -5245,13 +5188,6 @@ i_s_sys_columns_fill_table(
 	TABLE_LIST*	tables,	/*!< in/out: tables to fill */
 	Item*		)	/*!< in: condition (not used) */
 {
-	btr_pcur_t	pcur;
-	const rec_t*	rec;
-	const char*	col_name;
-	mem_heap_t*	heap;
-	mtr_t		mtr;
-	int		err = 0;
-
 	DBUG_ENTER("i_s_sys_columns_fill_table");
 	RETURN_IF_INNODB_NOT_STARTED(tables->schema_table_name.str);
 
@@ -5259,6 +5195,13 @@ i_s_sys_columns_fill_table(
 	if (check_global_access(thd, PROCESS_ACL)) {
 		DBUG_RETURN(0);
 	}
+
+	btr_pcur_t	pcur;
+	const rec_t*	rec;
+	const char*	col_name;
+	mem_heap_t*	heap;
+	mtr_t		mtr{thd_to_trx(thd)};
+	int		err = 0;
 
 	heap = mem_heap_create(1000);
 	mtr.start();
@@ -5437,13 +5380,6 @@ i_s_sys_virtual_fill_table(
 	TABLE_LIST*	tables,
 	Item*		)
 {
-	btr_pcur_t	pcur;
-	const rec_t*	rec;
-	ulint		pos;
-	ulint		base_pos;
-	mtr_t		mtr;
-	int		err = 0;
-
 	DBUG_ENTER("i_s_sys_virtual_fill_table");
 	RETURN_IF_INNODB_NOT_STARTED(tables->schema_table_name.str);
 
@@ -5451,6 +5387,13 @@ i_s_sys_virtual_fill_table(
 	if (check_global_access(thd, PROCESS_ACL) || !dict_sys.sys_virtual) {
 		DBUG_RETURN(0);
 	}
+
+	btr_pcur_t	pcur;
+	const rec_t*	rec;
+	ulint		pos;
+	ulint		base_pos;
+	mtr_t		mtr{thd_to_trx(thd)};
+	int		err = 0;
 
 	mtr.start();
 	dict_sys.lock(SRW_LOCK_CALL);
@@ -5619,13 +5562,6 @@ i_s_sys_fields_fill_table(
 	TABLE_LIST*	tables,	/*!< in/out: tables to fill */
 	Item*		)	/*!< in: condition (not used) */
 {
-	btr_pcur_t	pcur;
-	const rec_t*	rec;
-	mem_heap_t*	heap;
-	index_id_t	last_id;
-	mtr_t		mtr;
-	int		err = 0;
-
 	DBUG_ENTER("i_s_sys_fields_fill_table");
 	RETURN_IF_INNODB_NOT_STARTED(tables->schema_table_name.str);
 
@@ -5634,6 +5570,13 @@ i_s_sys_fields_fill_table(
 
 		DBUG_RETURN(0);
 	}
+
+	btr_pcur_t	pcur;
+	const rec_t*	rec;
+	mem_heap_t*	heap;
+	index_id_t	last_id;
+	mtr_t		mtr{thd_to_trx(thd)};
+	int		err = 0;
 
 	heap = mem_heap_create(1000);
 	mtr.start();
@@ -5821,12 +5764,6 @@ i_s_sys_foreign_fill_table(
 	TABLE_LIST*	tables,	/*!< in/out: tables to fill */
 	Item*		)	/*!< in: condition (not used) */
 {
-	btr_pcur_t	pcur;
-	const rec_t*	rec;
-	mem_heap_t*	heap;
-	mtr_t		mtr;
-	int		err = 0;
-
 	DBUG_ENTER("i_s_sys_foreign_fill_table");
 	RETURN_IF_INNODB_NOT_STARTED(tables->schema_table_name.str);
 
@@ -5834,6 +5771,12 @@ i_s_sys_foreign_fill_table(
 	if (check_global_access(thd, PROCESS_ACL) || !dict_sys.sys_foreign) {
 		DBUG_RETURN(0);
 	}
+
+	btr_pcur_t	pcur;
+	const rec_t*	rec;
+	mem_heap_t*	heap;
+	mtr_t		mtr{thd_to_trx(thd)};
+	int		err = 0;
 
 	heap = mem_heap_create(1000);
 	mtr.start();
@@ -6009,12 +5952,6 @@ i_s_sys_foreign_cols_fill_table(
 	TABLE_LIST*	tables,	/*!< in/out: tables to fill */
 	Item*		)	/*!< in: condition (not used) */
 {
-	btr_pcur_t	pcur;
-	const rec_t*	rec;
-	mem_heap_t*	heap;
-	mtr_t		mtr;
-	int		err = 0;
-
 	DBUG_ENTER("i_s_sys_foreign_cols_fill_table");
 	RETURN_IF_INNODB_NOT_STARTED(tables->schema_table_name.str);
 
@@ -6023,6 +5960,12 @@ i_s_sys_foreign_cols_fill_table(
 	    || !dict_sys.sys_foreign_cols) {
 		DBUG_RETURN(0);
 	}
+
+	btr_pcur_t	pcur;
+	const rec_t*	rec;
+	mem_heap_t*	heap;
+	mtr_t		mtr{thd_to_trx(thd)};
+	int		err = 0;
 
 	heap = mem_heap_create(1000);
 	mtr.start();

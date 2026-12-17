@@ -627,11 +627,12 @@ static bool make_date_time(THD *thd, const String *format,
 	str->append(hours_i < 12 ? "AM" : "PM",2);
 	break;
       case 'r':
-	length= sprintf(intbuff, ((l_time->hour % 24) < 12) ?
-                    "%02d:%02d:%02d AM" : "%02d:%02d:%02d PM",
-		    (l_time->hour+11)%12+1,
-		    l_time->minute,
-		    l_time->second);
+	length= snprintf(intbuff, sizeof(intbuff),
+                     ((l_time->hour % 24) < 12) ?
+                     "%02d:%02d:%02d AM" : "%02d:%02d:%02d PM",
+		     (l_time->hour+11)%12+1,
+		     l_time->minute,
+		     l_time->second);
 	str->append(intbuff, length);
 	break;
       case 'S':
@@ -639,8 +640,8 @@ static bool make_date_time(THD *thd, const String *format,
 	str->append_zerofill(l_time->second, 2);
 	break;
       case 'T':
-	length= sprintf(intbuff, "%02d:%02d:%02d",
-		    l_time->hour, l_time->minute, l_time->second);
+	length= snprintf(intbuff, sizeof(intbuff), "%02d:%02d:%02d",
+		     l_time->hour, l_time->minute, l_time->second);
 	str->append(intbuff, length);
 	break;
       case 'U':
@@ -1074,7 +1075,7 @@ uint week_mode(uint mode)
       		   	  If set	Monday is first day of week
    WEEK_YEAR (1)	  If not set	Week is in range 0-53
 
-   	Week 0 is returned for the the last week of the previous year (for
+   	Week 0 is returned for the last week of the previous year (for
 	a date at start of january) In this case one can get 53 for the
 	first week of next year.  This flag ensures that the week is
 	relevant for the given year. Note that this flag is only
@@ -1794,7 +1795,7 @@ bool Item_func_date_format::fix_length_and_dec(THD *thd)
 }
 
 
-bool Item_func_date_format::eq(const Item *item, bool binary_cmp) const
+bool Item_func_date_format::eq(const Item *item, const Eq_config &config) const
 {
   Item_func_date_format *item_func;
 
@@ -1807,7 +1808,7 @@ bool Item_func_date_format::eq(const Item *item, bool binary_cmp) const
   item_func= (Item_func_date_format*) item;
   if (arg_count != item_func->arg_count)
     return 0;
-  if (!args[0]->eq(item_func->args[0], binary_cmp))
+  if (!args[0]->eq(item_func->args[0], config))
     return 0;
   /*
     We must compare format string case sensitive.
@@ -1945,6 +1946,79 @@ null_date:
   null_value=1;
   return 0;
 }
+
+
+/* A class to print TO_CHAR(date_time, format) */
+class Date_time_format_oracle
+{
+  // m_fm is true if "FM" was found in the format string odd number of times
+  bool m_fm;
+public:
+  Date_time_format_oracle()
+   :m_fm(false)
+  { }
+
+  /*
+    Append a numeric value to a String.
+    If m_fm is false, then left-pad the numeric value with '0'.
+
+    @param val       - the numeric value to be appended to str
+    @param size      - the maximum number of digits possible in val
+    @param [OUT] str - the result String (val will be appended to it)
+
+    @retval false    - on success
+    @retval true     - on error (e.g. EOM)
+  */
+  bool append_val(int val, uint size, String *str) const
+  {
+    if (m_fm)
+      return str->append_longlong(val);
+    return str->append_zerofill(val, size);
+  }
+
+  /*
+    Append a LEX_CSTRING value to a String.
+    If m_fm is false, then right-pad the appended value with spaces.
+
+    @param ls              - the LEX_CSTRING to be append to str
+    @param max_char_length - the maximum possible length of ls, in characters
+    @param [OUT] str       - the result String (ls will be appended to it)
+
+    @retval false          - on success
+    @retval true           - on error (e.g. EOM)
+ */
+  bool append_lex_cstring(const LEX_CSTRING ls, uint max_char_length,
+                          String *str) const
+  {
+    // Locale data uses utf8mb3
+    static constexpr CHARSET_INFO *cs= &my_charset_utf8mb3_general_ci;
+    str->append(ls.str, ls.length, cs);
+    if (!m_fm)
+    {
+      size_t char_length= cs->numchars(ls.str, ls.str + ls.length);
+      if (char_length < max_char_length)
+        return str->fill(str->length() + max_char_length - char_length, ' ');
+    }
+    return false;
+  }
+
+  /*
+    Print a date/time value to a String according to the given format
+    @param fmt_array - the format array
+    @param l_time    - the date/time value
+    @param locale    - the locale to use for textual components
+                       (MONTH and DAY)
+    @param [OUT] str - the string to print into.
+
+    @retval false    - on success
+    @retval true     - on error (e.g. EOM)
+  */
+  bool format(const uint16 *fmt_array,
+              const MYSQL_TIME *l_time,
+              const MY_LOCALE *locale,
+              String *str);
+};
+
 
 /*
   Oracle has many formatting models, we list all but only part of them
@@ -2122,7 +2196,8 @@ bool Item_func_tochar::parse_format_string(const String *format, uint *fmt_len)
     /*
       Oracle datetime format support text in double quotation marks like
       'YYYY"abc"MM"xyz"DD', When this happens, store the text and quotation
-      marks, and use the text as a separator in make_date_time_oracle.
+      marks, and use the text as a separator in
+      Date_time_format_oracle::format().
 
       NOTE: the quotation mark is not print in return value. for example:
       select TO_CHAR(sysdate, 'YYYY"abc"MM"xyzDD"') will return 2021abc01xyz11
@@ -2193,6 +2268,8 @@ bool Item_func_tochar::parse_format_string(const String *format, uint *fmt_len)
         goto error;
       break;
     case 'P':                                   // PM or P.M.
+      if (ptr + 1 == end)
+        goto error;
       next_char= my_toupper(system_charset_info, *(ptr+1));
       if (next_char == 'M')
       {
@@ -2200,7 +2277,7 @@ bool Item_func_tochar::parse_format_string(const String *format, uint *fmt_len)
         ptr+= 1;
         tmp_len+= 2;
       }
-      else if (next_char == '.' &&
+      else if (next_char == '.' && ptr + 3 < end &&
                my_toupper(system_charset_info, *(ptr+2)) == 'M' &&
                my_toupper(system_charset_info, *(ptr+3)) == '.')
       {
@@ -2403,6 +2480,17 @@ bool Item_func_tochar::parse_format_string(const String *format, uint *fmt_len)
       tmp_fmt--;
       break;
 
+    case 'F':
+      if (ptr + 1 == end)
+        goto error;
+      if (my_toupper(system_charset_info, ptr[1]) == 'M')
+      {
+        *tmp_fmt= FMT_FM;
+        ptr+= 1;
+        continue;
+      }
+      goto error;
+
     default:
       offset= parse_special(cfmt, ptr, end, tmp_fmt);
       if (!offset)
@@ -2425,16 +2513,10 @@ error:
 }
 
 
-static inline bool append_val(int val, int size, String *str)
-{
-  return str->append_zerofill(val, size);
-}
-
-
-static bool make_date_time_oracle(const uint16 *fmt_array,
-                                  const MYSQL_TIME *l_time,
-                                  const MY_LOCALE *locale,
-                                  String *str)
+bool Date_time_format_oracle::format(const uint16 *fmt_array,
+                                     const MYSQL_TIME *l_time,
+                                     const MY_LOCALE *locale,
+                                     String *str)
 {
   bool quotation_flag= false;
   const uint16 *ptr= fmt_array;
@@ -2542,16 +2624,8 @@ static bool make_date_time_oracle(const uint16 *fmt_array,
         }
         else
         {
-          const char *month_name= (locale->month_names->
-                                   type_names[l_time->month-1]);
-          size_t month_byte_len= strlen(month_name);
-          size_t month_char_len;
-          str->append(month_name, month_byte_len, system_charset_info);
-          month_char_len= my_numchars_mb(&my_charset_utf8mb3_general_ci,
-                                         month_name, month_name +
-                                         month_byte_len);
-          if (str->fill(str->length() + locale->max_month_name_length -
-                        month_char_len, ' '))
+          if (append_lex_cstring(locale->month_name(l_time->month - 1),
+                                 locale->max_month_name_length, str))
             goto err_exit;
         }
       }
@@ -2582,17 +2656,10 @@ static bool make_date_time_oracle(const uint16 *fmt_array,
           str->append("00", 2, system_charset_info);
         else
         {
-          const char *day_name;
-          size_t day_byte_len, day_char_len;
           weekday=calc_weekday(calc_daynr(l_time->year,l_time->month,
                                           l_time->day), 0);
-          day_name= locale->day_names->type_names[weekday];
-          day_byte_len= strlen(day_name);
-          str->append(day_name, day_byte_len, system_charset_info);
-          day_char_len= my_numchars_mb(&my_charset_utf8mb3_general_ci,
-                                       day_name, day_name + day_byte_len);
-          if (str->fill(str->length() + locale->max_day_name_length -
-                        day_char_len, ' '))
+          if (append_lex_cstring(locale->day_name(weekday),
+                                 locale->max_day_name_length, str))
             goto err_exit;
         }
       }
@@ -2618,6 +2685,10 @@ static bool make_date_time_oracle(const uint16 *fmt_array,
     case FMT_SS:
       if (append_val(l_time->second, 2, str))
         goto err_exit;
+      break;
+
+    case FMT_FM:
+      m_fm= !m_fm;
       break;
 
     default:
@@ -2727,7 +2798,7 @@ String *Item_func_tochar::val_str(String* str)
 
   /* Create the result string */
   str->set_charset(collation.collation);
-  if (!make_date_time_oracle(fmt_array, &l_time, lc, str))
+  if (!Date_time_format_oracle().format(fmt_array, &l_time, lc, str))
     return str;
 
 null_date:
@@ -2910,9 +2981,9 @@ bool Func_handler_date_add_interval_datetime_arg0_time::
 }
 
 
-bool Item_date_add_interval::eq(const Item *item, bool binary_cmp) const
+bool Item_date_add_interval::eq(const Item *item, const Eq_config &config) const
 {
-  if (!Item_func::eq(item, binary_cmp))
+  if (!Item_func::eq(item, config))
     return 0;
   Item_date_add_interval *other= (Item_date_add_interval*) item;
   return ((int_type == other->int_type) &&
@@ -3045,7 +3116,7 @@ longlong Item_extract::val_int()
   return 0;                                        // Impossible
 }
 
-bool Item_extract::eq(const Item *item, bool binary_cmp) const
+bool Item_extract::eq(const Item *item, const Eq_config &config) const
 {
   if (this == item)
     return 1;
@@ -3057,13 +3128,13 @@ bool Item_extract::eq(const Item *item, bool binary_cmp) const
   if (ie->int_type != int_type)
     return 0;
 
-  if (!args[0]->eq(ie->args[0], binary_cmp))
+  if (!args[0]->eq(ie->args[0], config))
       return 0;
   return 1;
 }
 
 
-bool Item_char_typecast::eq(const Item *item, bool binary_cmp) const
+bool Item_char_typecast::eq(const Item *item, const Eq_config &config) const
 {
   if (this == item)
     return 1;
@@ -3076,7 +3147,7 @@ bool Item_char_typecast::eq(const Item *item, bool binary_cmp) const
       cast_cs     != cast->cast_cs)
     return 0;
 
-  if (!args[0]->eq(cast->args[0], binary_cmp))
+  if (!args[0]->eq(cast->args[0], config))
       return 0;
   return 1;
 }
@@ -3412,7 +3483,7 @@ Sql_mode_dependency Item_time_typecast::value_depends_on_sql_mode() const
 bool Item_date_typecast::get_date(THD *thd, MYSQL_TIME *ltime, date_mode_t fuzzydate)
 {
   date_mode_t tmp= (fuzzydate | sql_mode_for_dates(thd))
-                    & ~TIME_TIME_ONLY & ~TIME_INTERVAL_DAY;
+               & ~TIME_TIME_ONLY & ~TIME_INTERVAL_DAY & ~TIME_INTERVAL_hhmmssff;
   // Force truncation
   Date *d= new(ltime) Date(thd, args[0], Date::Options(date_conv_mode_t(tmp)));
   return (null_value= !d->is_valid_date());
@@ -3422,7 +3493,7 @@ bool Item_date_typecast::get_date(THD *thd, MYSQL_TIME *ltime, date_mode_t fuzzy
 bool Item_datetime_typecast::get_date(THD *thd, MYSQL_TIME *ltime, date_mode_t fuzzydate)
 {
   date_mode_t tmp= (fuzzydate | sql_mode_for_dates(thd))
-                    & ~TIME_TIME_ONLY & ~TIME_INTERVAL_DAY;
+               & ~TIME_TIME_ONLY & ~TIME_INTERVAL_DAY & ~TIME_INTERVAL_hhmmssff;
   // Force rounding if the current sql_mode says so
   Datetime::Options opt(date_conv_mode_t(tmp), thd);
   Datetime *dt= new(ltime) Datetime(thd, args[0], opt,
@@ -3601,8 +3672,9 @@ bool Item_func_maketime::get_date(THD *thd, MYSQL_TIME *ltime, date_mode_t fuzzy
     check_time_range(ltime, decimals, &unused);
     char buf[28];
     char *ptr= longlong10_to_str(hour.value(), buf, hour.is_unsigned() ? 10 : -10);
-    int len = (int)(ptr - buf) + sprintf(ptr, ":%02u:%02u",
-                                         (uint) minute, (uint) sec.sec());
+    int len = (int)(ptr - buf) + snprintf(ptr, buf + sizeof(buf) - ptr,
+                                          ":%02u:%02u",
+                                          (uint) minute, (uint) sec.sec());
     ErrConvString err(buf, len, &my_charset_bin);
     thd->push_warning_truncated_wrong_value("time", err.ptr());
   }
@@ -3959,7 +4031,13 @@ bool Item_func_str_to_date::get_date_common(THD *thd, MYSQL_TIME *ltime,
 
 bool Item_func_last_day::get_date(THD *thd, MYSQL_TIME *ltime, date_mode_t fuzzydate)
 {
-  Datetime::Options opt(date_conv_mode_t(fuzzydate & ~TIME_TIME_ONLY),
+  /*
+    LAST_DAY() builds a DATETIME from args[0], which can never be an interval.
+    Suppress the interval flags(in addition to TIME_TIME_ONLY) so that a numeric
+    argument is parsed as a DATETIME rather than as an hhmmss/DDhhmmss interval.
+  */
+  Datetime::Options opt(date_conv_mode_t(fuzzydate) & ~TIME_TIME_ONLY
+                        & ~TIME_INTERVAL_hhmmssff & ~TIME_INTERVAL_DAY,
                         time_round_mode_t(fuzzydate));
   Datetime *d= new(ltime) Datetime(thd, args[0], opt);
   if ((null_value= (!d->is_valid_datetime() || ltime->month == 0)))

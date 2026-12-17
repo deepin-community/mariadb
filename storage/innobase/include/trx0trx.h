@@ -43,6 +43,7 @@ Created 3/26/1996 Heikki Tuuri
 // Forward declaration
 struct mtr_t;
 struct rw_trx_hash_element_t;
+class ha_handler_stats;
 
 /******************************************************************//**
 Set detailed error message for the transaction. */
@@ -73,10 +74,6 @@ trx_t *trx_create();
 
 /** At shutdown, frees a transaction object. */
 void trx_free_at_shutdown(trx_t *trx);
-
-/** Disconnect a prepared transaction from MySQL.
-@param[in,out]	trx	transaction */
-void trx_disconnect_prepared(trx_t *trx);
 
 /** Initialize (resurrect) transactions at startup. */
 dberr_t trx_lists_init_at_db_start();
@@ -219,20 +216,10 @@ trx_print_low(
 			/*!< in: mem_heap_get_size(trx->lock.lock_heap) */
 
 /**********************************************************************//**
-Prints info about a transaction.
-When possible, use trx_print() instead. */
+Prints info about a transaction. */
 void
 trx_print_latched(
 /*==============*/
-	FILE*		f,		/*!< in: output stream */
-	const trx_t*	trx);		/*!< in: transaction */
-
-/**********************************************************************//**
-Prints info about a transaction.
-Acquires and releases lock_sys.latch. */
-void
-trx_print(
-/*======*/
 	FILE*		f,		/*!< in: output stream */
 	const trx_t*	trx);		/*!< in: transaction */
 
@@ -628,6 +615,8 @@ private:
 
 
 public:
+  /** trx_sys.rw_trx_ids index, protected by trx_sys.rw_trx_ids.latch */
+  uint32_t rw_trx_ids_slot;
   /** Transaction identifier (0 if no locks were acquired).
   Set by trx_sys_t::register_rw() or trx_resurrect() before
   the transaction is added to trx_sys.rw_trx_hash.
@@ -638,7 +627,8 @@ public:
   {
     /** The largest encountered transaction identifier for which no
     transaction was observed to be active. This is a cache to speed up
-    trx_sys_t::find_same_or_older().
+    trx_sys_t::find_same_or_older() as well as to elide some calls to
+    trx_sys_t::find().
 
     This will be zero-initialized in Pool::Pool() and not initialized
     when a transaction object in the pool is freed and reused. The
@@ -709,7 +699,7 @@ public:
 
   Regular transactions:
   * NOT_STARTED -> ACTIVE -> COMMITTED -> NOT_STARTED
-  * NOT_STARTED -> ABORTED (when thd_mark_transaction_to_rollback() is called)
+  * NOT_STARTED -> ABORTED (when THD::mark_transaction_to_rollback() is called)
   * ABORTED -> NOT_STARTED (acknowledging the rollback of a transaction)
 
   Auto-commit non-locking read-only:
@@ -793,7 +783,7 @@ public:
 	This field is accessed by the thread that owns the transaction,
 	without holding any mutex.
 	There is only one foreign-thread access in trx_print_low()
-	and a possible race condition with trx_disconnect_prepared(). */
+	and a possible race condition with disconnect_prepared(). */
 	bool		is_recovered;
 	const char*	op_info;	/*!< English text describing the
 					current operation, or an empty
@@ -809,9 +799,13 @@ public:
   /** normally set; "SET unique_checks=0, foreign_key_checks=0"
   enables bulk insert into an empty table */
   unsigned check_unique_secondary:1;
-
-  /** whether an insert into an empty table is active */
-  unsigned bulk_insert:1;
+  /** whether an insert into an empty table is active
+  Possible states are
+  TRX_NO_BULK
+  TRX_DML_BULK
+  TRX_DDL_BULK
+  @see trx_bulk_insert in trx0types.h */
+  unsigned bulk_insert:2;
 	/*------------------------------*/
 	/* MySQL has a transaction coordinator to coordinate two phase
 	commit between multiple storage engines and the binary log. When
@@ -831,7 +825,7 @@ public:
 					defer flush of the logs to disk
 					until after we release the
 					mutex. */
-	ulint		duplicates;	/*!< TRX_DUP_IGNORE | TRX_DUP_REPLACE */
+	byte		duplicates;	/*!< TRX_DUP_IGNORE | TRX_DUP_REPLACE */
   /** whether this modifies InnoDB dictionary tables */
   bool dict_operation;
 #ifdef UNIV_DEBUG
@@ -851,6 +845,11 @@ public:
 	/*------------------------------*/
 	THD*		mysql_thd;	/*!< MySQL thread handle corresponding
 					to this trx, or NULL */
+
+  /** EXPLAIN ANALYZE statistics, or nullptr if not active */
+  ha_handler_stats *active_handler_stats;
+  /** number of pages accessed in the buffer pool */
+  size_t pages_accessed;
 
 	const char*	mysql_log_file_name;
 					/*!< if MySQL binlog is used, this field
@@ -1010,16 +1009,13 @@ private:
   /** Process tables that were modified by the committing transaction. */
   inline void commit_tables();
   /** Mark a transaction committed in the main memory data structures.
-  @param mtr  mini-transaction (if there are any persistent modifications) */
-  inline void commit_in_memory(const mtr_t *mtr);
-  /** Write log for committing the transaction. */
+  @param mtr  mini-transaction */
+  inline void commit_in_memory(mtr_t *mtr);
+  /** Commit the transaction in the file system. */
   void commit_persist() noexcept;
   /** Clean up the transaction after commit_in_memory()
-  @return false (always) */
+  @retval false (always) */
   bool commit_cleanup() noexcept;
-  /** Commit the transaction in a mini-transaction.
-  @param mtr  mini-transaction (if there are any persistent modifications) */
-  void commit_low(mtr_t *mtr= nullptr);
   /** Commit an empty transaction.
   @param mtr   mini-transaction */
   void commit_empty(mtr_t *mtr);
@@ -1030,8 +1026,11 @@ private:
   @param mtr   mini-transaction */
   inline void write_serialisation_history(mtr_t *mtr);
 public:
-  /** Commit the transaction. */
-  void commit() noexcept;
+  /** Commit the transaction.
+  @retval false (always) */
+  bool commit() noexcept;
+  /** Disconnect a prepared transaction */
+  void disconnect_prepared() noexcept;
 
   /** Try to drop a persistent table.
   @param table       persistent table
@@ -1092,8 +1091,10 @@ public:
   bool has_stats_table_lock() const;
 
   /** Free the memory to trx_pools */
-  void free();
+  void free() noexcept;
 
+  /** Clear commit_lsn and free the memory */
+  void clear_and_free() noexcept { ut_d(commit_lsn= 0;) free(); }
 
   void assert_freed() const
   {
@@ -1118,6 +1119,7 @@ public:
     ut_ad(!is_not_inheriting_locks());
     ut_ad(check_foreigns);
     ut_ad(check_unique_secondary);
+    ut_ad(bulk_insert == TRX_NO_BULK);
   }
 
   /** This has to be invoked on SAVEPOINT or at the end of a statement.
@@ -1143,6 +1145,8 @@ public:
   rollback to the start of a statement will work. */
   void end_bulk_insert()
   {
+    if (bulk_insert == TRX_DDL_BULK)
+      return;
     for (auto& t : mod_tables)
       t.second.end_bulk_insert();
   }
@@ -1150,7 +1154,15 @@ public:
   /** @return whether a bulk insert into empty table is in progress */
   bool is_bulk_insert() const
   {
-    if (!bulk_insert || check_unique_secondary || check_foreigns)
+    switch (bulk_insert) {
+    case TRX_NO_BULK:
+      return false;
+    case TRX_DDL_BULK:
+      return true;
+    default:
+      ut_ad(bulk_insert == TRX_DML_BULK);
+    }
+    if (check_unique_secondary || check_foreigns)
       return false;
     for (const auto& t : mod_tables)
       if (t.second.is_bulk_insert())
@@ -1180,9 +1192,40 @@ public:
   /** Do the bulk insert for the buffered insert operation
   for the transaction.
   @return DB_SUCCESS or error code */
+  template<trx_bulk_insert type= TRX_DML_BULK>
   dberr_t bulk_insert_apply()
   {
-    return UNIV_UNLIKELY(bulk_insert) ? bulk_insert_apply_low(): DB_SUCCESS;
+    static_assert(type != TRX_NO_BULK, "");
+    return bulk_insert == type ? bulk_insert_apply_low(): DB_SUCCESS;
+  }
+
+  /** This function used only during ALTER IGNORE TABLE command.
+  Reset the undo no and remove the undo log from transaction.
+  By doing this, InnoDB doesn't add any undo logs to purge queue
+  during transaction commit */
+  inline void reset_and_truncate_undo() noexcept;
+
+  /** Clear TRX_DML_BULK, retaining TRX_DDL_BULK if it was set. */
+  void clear_dml_bulk() noexcept
+  {
+    static_assert(TRX_NO_BULK == 0, "");
+    static_assert(TRX_DML_BULK == 2, "");
+    static_assert(TRX_DDL_BULK == 3, "");
+    static_assert((TRX_DML_BULK & 1) == 0, "");
+    ut_ad(bulk_insert != 1);
+    bulk_insert= unsigned(
+      (bulk_insert & (((bulk_insert ^ bulk_insert << 1) & 2 >> 1) * 3)) & 3);
+  }
+
+  /** Clear TRX_DDL_BULK, retaining TRX_DML_BULK if it was set. */
+  void clear_ddl_bulk() noexcept
+  {
+    static_assert(TRX_NO_BULK == 0, "");
+    static_assert(TRX_DML_BULK == 2, "");
+    static_assert(TRX_DDL_BULK == 3, "");
+    static_assert((TRX_DML_BULK & 1) == 0, "");
+    ut_ad(bulk_insert != 1);
+    bulk_insert= unsigned((bulk_insert ^ ((bulk_insert & 1) * 3)) & 3);
   }
 
 private:

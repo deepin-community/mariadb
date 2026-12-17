@@ -1,3 +1,4 @@
+
 /*****************************************************************************
 
 Copyright (c) 1996, 2016, Oracle and/or its affiliates. All Rights Reserved.
@@ -29,17 +30,21 @@ Created 3/26/1996 Heikki Tuuri
 #include "trx0sys.h"
 #include "que0types.h"
 #include "srw_lock.h"
+#include "row0purge.h"
 
 #include <queue>
 #include <unordered_map>
 
+struct TABLE;
 /** Prepend the history list with an undo log.
 Remove the undo log segment from the rseg slot if it is too big for reuse.
 @param[in]	trx		transaction
 @param[in,out]	undo		undo log
-@param[in,out]	mtr		mini-transaction */
+@param[in,out]	mtr		mini-transaction
+@param[in]	end		transaction serialisation number */
 void
-trx_purge_add_undo_to_history(const trx_t* trx, trx_undo_t*& undo, mtr_t* mtr);
+trx_purge_add_undo_to_history(const trx_t* trx, trx_undo_t*& undo, mtr_t* mtr,
+                              trx_id_t end);
 
 /**
 Remove unnecessary history data from rollback segments. NOTE that when this
@@ -50,10 +55,11 @@ void trx_purge_truncate_history();
 
 /**
 Run a purge batch.
+@param trx           dummy transaction associated with the purge coordinator
 @param n_tasks       number of purge tasks to submit to the queue
 @param history_size  trx_sys.history_size()
 @return number of undo log pages handled in the batch */
-ulint trx_purge(ulint n_tasks, ulint history_size);
+ulint trx_purge(trx_t *trx, ulint n_tasks, ulint history_size) noexcept;
 
 /** The control structure used in the purge operation */
 class purge_sys_t
@@ -185,9 +191,10 @@ public:
 
   /** Look up an undo log page.
   @param id    undo page identifier
+  @param trx   transaction attached to current_thd
   @return undo page
   @retval nullptr in case the page is corrupted */
-  buf_block_t *get_page(page_id_t id);
+  buf_block_t *get_page(page_id_t id, trx_t *trx);
 
 	que_t*		query;		/*!< The query graph which will do the
 					parallelized purge operation */
@@ -230,6 +237,18 @@ public:
 	trx_rseg_t*	rseg;		/*!< Rollback segment for the next undo
 					record to purge */
 private:
+	/** Coordinator thread's THD during batch processing.
+	Set by the coordinator at the start of trx_purge() and cleared
+	at the end. This serves two purposes:
+	1. Identifies the coordinator thread in reset_worker_thd()
+	which skips THD reset for the coordinator since it manages
+	cleanup centrally in trx_purge() after all workers complete.
+
+	2. Used to set TABLE::in_use when opening tables for purge
+	operations with virtual columns, ensuring proper table
+	ownership tracking during the purge batch. */
+	THD *coordinator_thd= nullptr;
+
 	uint32_t	page_no;	/*!< Page number for the next undo
 					record to purge, page number of the
 					log header, if dummy record */
@@ -316,8 +335,14 @@ public:
   /** Resume purge at UNLOCK TABLES after FLUSH TABLES FOR EXPORT */
   void resume();
 
-  /** Close and reopen all tables in case of a MDL conflict with DDL */
-  dict_table_t *close_and_reopen(table_id_t id, THD *thd, MDL_ticket **mdl);
+  /** Close and reopen all tables in case of a MDL conflict with DDL
+  @param id   table identifier that triggered reopen
+  @param pt   last purge_table entry processed
+  @param thd  coordinator thread
+  @return purge_table for the reopened table, or empty on error */
+  purge_table close_and_reopen(table_id_t id, purge_table pt,
+                               THD *thd) noexcept;
+
 private:
   /** Suspend purge during a DDL operation on FULLTEXT INDEX tables */
   void wait_FTS(bool also_sys);
@@ -338,38 +363,45 @@ public:
   { ut_d(const auto p=) m_FTS_paused.fetch_sub(1); ut_ad(p & ~PAUSED_SYS); }
   /** @return whether stop_SYS() is in effect */
   bool must_wait_FTS() const { return m_FTS_paused & ~PAUSED_SYS; }
+  /** Reset coordinator thread back to table->in_use */
+  inline void reset_in_use(TABLE *table) const noexcept;
 
 private:
   /**
   Get the next record to purge and update the info in the purge system.
+  @param trx                transaction attached to current_thd
   @param roll_ptr           undo log pointer to the record
   @return buffer-fixed reference to undo log record
   @retval {nullptr,1} if the whole undo log can skipped in purge
   @retval {nullptr,0} if nothing is left, or on corruption */
-  inline trx_purge_rec_t get_next_rec(roll_ptr_t roll_ptr);
+  inline trx_purge_rec_t get_next_rec(trx_t *trx, roll_ptr_t roll_ptr)
+    noexcept;
 
   /** Choose the next undo log to purge.
+  @param trx transaction attached to current_thd
   @return whether anything is to be purged */
-  bool choose_next_log();
+  bool choose_next_log(trx_t *trx) noexcept;
 
   /** Update the last not yet purged history log info in rseg when
   we have purged a whole undo log. Advances also purge_trx_no
   past the purged log.
+  @param trx transaction attached to current_thd
   @return whether anything is to be purged */
-  bool rseg_get_next_history_log();
+  bool rseg_get_next_history_log(trx_t *trx) noexcept;
 
 public:
   /**
   Fetch the next undo log record from the history list to purge.
+  @param trx transaction attached to current_thd
   @return buffer-fixed reference to undo log record
   @retval {nullptr,1} if the whole undo log can skipped in purge
   @retval {nullptr,0} if nothing is left, or on corruption */
-  inline trx_purge_rec_t fetch_next_rec();
+  inline trx_purge_rec_t fetch_next_rec(trx_t *trx) noexcept;
 
   /** Determine if the history of a transaction is purgeable.
   @param trx_id  transaction identifier
   @return whether the history is purgeable */
-  TRANSACTIONAL_TARGET bool is_purgeable(trx_id_t trx_id) const;
+  bool is_purgeable(trx_id_t trx_id) const noexcept;
 
   /** A wrapper around ReadView::low_limit_no(). */
   trx_id_t low_limit_no() const
@@ -417,8 +449,12 @@ public:
 
   /** A wrapper around trx_sys_t::clone_oldest_view(). */
   template<bool also_end_view= false>
-  void clone_oldest_view()
+  void clone_oldest_view(THD *thd)
   {
+    ut_ad(also_end_view == !thd);
+    ut_ad(!thd || !coordinator_thd);
+    coordinator_thd= thd;
+
     if (!also_end_view)
       wait_FTS(true);
     latch.wr_lock(SRW_LOCK_CALL);
@@ -445,12 +481,16 @@ public:
     inline ~view_guard();
     /** Fetch an undo log page.
     @param id   page identifier
+    @param trx  transaction attached to current_thd
     @param mtr  mini-transaction
     @return reference to buffer page, possibly buffer-fixed in mtr */
-    inline const buf_block_t *get(const page_id_t id, mtr_t *mtr);
+    inline const buf_block_t *get(const page_id_t id, trx_t *trx, mtr_t *mtr);
 
     /** @return purge_sys.view or purge_sys.end_view */
     inline const ReadViewBase &view() const;
+
+    /** @return whether this is part of CHECK TABLE ... EXTENDED */
+    bool is_extended() const noexcept { return latch < END_VIEW; }
   };
 
   struct end_view_guard
@@ -473,6 +513,17 @@ public:
   marked for truncate.
   @param space undo tablespace being truncated */
   void cleanse_purge_queue(const fil_space_t &space);
+
+  /** Reset the state of a purge_worker_task at the end of a batch */
+  inline void reset_worker_thd(THD *thd) const noexcept;
+
+#ifdef UNIV_DEBUG
+  int reset_coordinator() noexcept
+  {
+    coordinator_thd= nullptr;
+    return 0;
+  }
+#endif /* UNIV_DEBUG */
 };
 
 /** The global data structure coordinating a purge */

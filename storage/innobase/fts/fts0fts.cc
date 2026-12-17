@@ -37,6 +37,7 @@ Full Text Search interface
 #include "fts0plugin.h"
 #include "dict0stats.h"
 #include "btr0pcur.h"
+#include "log.h"
 
 static const ulint FTS_MAX_ID_LEN = 32;
 
@@ -1484,17 +1485,15 @@ fts_rename_aux_tables(
 		}
 	}
 
-	fts_t*	fts = table->fts;
+	for (dict_index_t *index = dict_table_get_first_index(table);
+	     index; index = dict_table_get_next_index(index)) {
+		if (!(index->type & DICT_FTS)) {
+			continue;
+		}
 
-	/* Rename index specific auxiliary tables */
-	for (i = 0; fts->indexes != 0 && i < ib_vector_size(fts->indexes);
-	     ++i) {
-		dict_index_t*	index;
+		FTS_INIT_INDEX_TABLE(&fts_table, nullptr,
+				     FTS_INDEX_TABLE, index);
 
-		index = static_cast<dict_index_t*>(
-			ib_vector_getp(fts->indexes, i));
-
-		FTS_INIT_INDEX_TABLE(&fts_table, NULL, FTS_INDEX_TABLE, index);
 
 		for (ulint j = 0; j < FTS_NUM_AUX_INDEX; ++j) {
 			fts_table.suffix = fts_get_suffix(j);
@@ -1870,8 +1869,10 @@ fts_create_one_common_table(
 		}
 	}
 
-	ib::warn() << "Failed to create FTS common table " << fts_table_name;
-	trx->error_state = error;
+	ut_ad(trx->state == TRX_STATE_NOT_STARTED
+	      || trx->error_state == error);
+	sql_print_warning("InnoDB: Failed to create FTS common table %s: %s",
+			  fts_table_name, ut_strerr(error));
 	return NULL;
 }
 
@@ -2057,8 +2058,10 @@ fts_create_one_index_table(
 		}
 	}
 
-	ib::warn() << "Failed to create FTS index table " << table_name;
-	trx->error_state = error;
+	ut_ad(trx->state == TRX_STATE_NOT_STARTED
+	      || trx->error_state == error);
+	sql_print_warning("InnoDB: Failed to create FTS index table %s: %s",
+			  table_name, ut_strerr(error));
 	return NULL;
 }
 
@@ -2698,7 +2701,7 @@ func_exit:
 		}
 	}
 
-	trx->free();
+	trx->clear_and_free();
 
 	return(error);
 }
@@ -2774,7 +2777,7 @@ fts_update_sync_doc_id(
 
 			fts_sql_rollback(trx);
 		}
-		trx->free();
+		trx->clear_and_free();
 	}
 
 	return(error);
@@ -2994,7 +2997,7 @@ fts_commit_table(
 
 	fts_sql_commit(trx);
 
-	trx->free();
+	trx->clear_and_free();
 
 	return(error);
 }
@@ -3302,7 +3305,7 @@ fts_add_doc_from_tuple(
        doc_id_t        doc_id,
        const dtuple_t* tuple)
 {
-       mtr_t           mtr;
+       mtr_t mtr{ftt->fts_trx->trx};
        fts_cache_t*    cache = ftt->table->fts->cache;
 
        ut_ad(cache->get_docs);
@@ -3371,7 +3374,7 @@ fts_add_doc_by_id(
 	fts_trx_table_t*ftt,		/*!< in: FTS trx table */
 	doc_id_t	doc_id)		/*!< in: doc id */
 {
-	mtr_t		mtr;
+	mtr_t		mtr{ftt->fts_trx->trx};
 	mem_heap_t*	heap;
 	btr_pcur_t	pcur;
 	dict_table_t*	table;
@@ -3619,7 +3622,7 @@ fts_get_max_doc_id(
 	dict_index_t*	index;
 	dict_field_t*	dfield MY_ATTRIBUTE((unused)) = NULL;
 	doc_id_t	doc_id = 0;
-	mtr_t		mtr;
+	mtr_t		mtr{nullptr};
 	btr_pcur_t	pcur;
 
 	index = table->fts_doc_id_index;
@@ -4208,7 +4211,7 @@ fts_sync_commit(
 
 	/* Avoid assertion in trx_t::free(). */
 	trx->dict_operation_lock_mode = false;
-	trx->free();
+	trx->clear_and_free();
 
 	return(error);
 }
@@ -4258,7 +4261,7 @@ fts_sync_rollback(
 
 	/* Avoid assertion in trx_t::free(). */
 	trx->dict_operation_lock_mode = false;
-	trx->free();
+	trx->clear_and_free();
 }
 
 /** Run SYNC on the table, i.e., write out data from the cache to the
@@ -5928,7 +5931,7 @@ cleanup:
 			fts_sql_rollback(trx);
 		}
 
-		trx->free();
+		trx->clear_and_free();
 	}
 
 	if (!cache->stopword_info.cached_stopword) {

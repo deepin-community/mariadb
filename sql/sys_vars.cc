@@ -1,5 +1,5 @@
 /* Copyright (c) 2002, 2015, Oracle and/or its affiliates.
-   Copyright (c) 2012, 2022, MariaDB Corporation.
+   Copyright (c) 2012, 2026, MariaDB plc.
 
    This program is free software; you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -81,6 +81,8 @@
   not a mistakenly forgotten 'static' keyword.
 */
 #define export /* not static */
+
+PRAGMA_DISABLE_CHECK_STACK_FRAME
 
 #ifdef WITH_PERFSCHEMA_STORAGE_ENGINE
 
@@ -455,6 +457,19 @@ static Sys_var_double Sys_analyze_sample_percentage(
        SESSION_VAR(sample_percentage),
        CMD_LINE(REQUIRED_ARG), VALID_RANGE(0, 100),
        DEFAULT(100));
+
+/*
+  The max length have to be UINT_MAX32 to not remove GEOMETRY fields
+  from analyze.
+*/
+
+static Sys_var_uint Sys_analyze_max_length(
+       "analyze_max_length",
+       "Fields which length in bytes more than this are skipped by ANALYZE "
+       "TABLE PERSISTENT unless explicitly listed in the FOR COLUMNS () clause",
+       SESSION_VAR(analyze_max_length),
+       CMD_LINE(REQUIRED_ARG), VALID_RANGE(32, UINT_MAX32),
+       DEFAULT(UINT_MAX32), BLOCK_SIZE(1));
 
 static Sys_var_ulong Sys_auto_increment_increment(
        "auto_increment_increment",
@@ -1785,7 +1800,7 @@ static Sys_var_ulong Sys_max_allowed_packet(
        "max_allowed_packet",
        "Max packet length to send to or receive from the server",
        SESSION_VAR(max_allowed_packet), CMD_LINE(REQUIRED_ARG),
-       VALID_RANGE(1024, 1024*1024*1024), DEFAULT(16*1024*1024),
+       VALID_RANGE(1024, MAX_MAX_ALLOWED_PACKET), DEFAULT(16*1024*1024),
        BLOCK_SIZE(1024), NO_MUTEX_GUARD, NOT_IN_BINLOG,
        ON_CHECK(check_max_allowed_packet));
 
@@ -1938,7 +1953,7 @@ static Sys_var_ulonglong Sys_max_heap_table_size(
        VALID_RANGE(16384, SIZE_T_MAX), DEFAULT(16*1024*1024),
        BLOCK_SIZE(1024));
 
-static ulong mdl_locks_cache_size;
+READ_ONLY_SYSVAR static ulong mdl_locks_cache_size;
 static Sys_var_ulong Sys_metadata_locks_cache_size(
        "metadata_locks_cache_size", UNUSED_HELP,
        READ_ONLY GLOBAL_VAR(mdl_locks_cache_size), CMD_LINE(REQUIRED_ARG),
@@ -1946,7 +1961,7 @@ static Sys_var_ulong Sys_metadata_locks_cache_size(
        BLOCK_SIZE(1), NO_MUTEX_GUARD, NOT_IN_BINLOG, ON_CHECK(0), ON_UPDATE(0),
        DEPRECATED(1105, ""));
 
-static ulong mdl_locks_hash_partitions;
+READ_ONLY_SYSVAR static ulong mdl_locks_hash_partitions;
 static Sys_var_ulong Sys_metadata_locks_hash_instances(
       "metadata_locks_hash_instances", UNUSED_HELP,
        READ_ONLY GLOBAL_VAR(mdl_locks_hash_partitions), CMD_LINE(REQUIRED_ARG),
@@ -2060,7 +2075,7 @@ Sys_gtid_seq_no(
 
 
 #ifdef HAVE_REPLICATION
-static unsigned char opt_gtid_binlog_pos_dummy;
+READ_ONLY_SYSVAR static unsigned char opt_gtid_binlog_pos_dummy;
 static Sys_var_gtid_binlog_pos Sys_gtid_binlog_pos(
        "gtid_binlog_pos", "Last GTID logged to the binary log, per replication "
        "domain",
@@ -2087,7 +2102,7 @@ Sys_var_gtid_binlog_pos::global_value_ptr(THD *thd,
 }
 
 
-static unsigned char opt_gtid_current_pos_dummy;
+READ_ONLY_SYSVAR static unsigned char opt_gtid_current_pos_dummy;
 static Sys_var_gtid_current_pos Sys_gtid_current_pos(
        "gtid_current_pos", "Current GTID position of the server. Per "
        "replication domain, this is either the last GTID replicated by a "
@@ -3545,11 +3560,15 @@ static Sys_var_mybool Sys_require_secure_transport(
   ON_CHECK(check_require_secure_transport), ON_UPDATE(0));
 
 static Sys_var_charptr_fscs Sys_secure_file_priv(
-       "secure_file_priv",
-       "Limit LOAD DATA, SELECT ... OUTFILE, and LOAD_FILE() to files "
-       "within specified directory",
-       PREALLOCATED READ_ONLY GLOBAL_VAR(opt_secure_file_priv),
-       CMD_LINE(REQUIRED_ARG, OPT_SEQURE_FILE_PRIV), DEFAULT(0));
+  "secure_file_priv",
+  "Limit LOAD DATA, SELECT ... OUTFILE, and LOAD_FILE() to files "
+  "within specified directory"
+#ifndef _WIN32
+  ". Empty value means no limits except /proc"
+#endif
+  ,
+  PREALLOCATED READ_ONLY GLOBAL_VAR(opt_secure_file_priv),
+  CMD_LINE(REQUIRED_ARG, OPT_SEQURE_FILE_PRIV), DEFAULT(0));
 
 static bool check_server_id(sys_var *self, THD *thd, set_var *var)
 {
@@ -3592,8 +3611,7 @@ Sys_server_id(
        VALID_RANGE(1, UINT_MAX32), DEFAULT(1), BLOCK_SIZE(1), NO_MUTEX_GUARD,
        NOT_IN_BINLOG, ON_CHECK(check_server_id), ON_UPDATE(fix_server_id));
 
-char *server_uid_ptr= &server_uid[0];
-
+READ_ONLY_SYSVAR char *server_uid_ptr= &server_uid[0];
 static Sys_var_charptr Sys_server_uid(
       "server_uid", "Automatically calculated server unique id hash",
        READ_ONLY GLOBAL_VAR(server_uid_ptr),
@@ -4090,6 +4108,74 @@ static Sys_var_set Sys_old_behavior(
        old_mode_names, DEFAULT(OLD_MODE_DEFAULT_VALUE),
        NO_MUTEX_GUARD, NOT_IN_BINLOG, ON_CHECK(old_mode_deprecated));
 
+
+/*
+  Current 'not yet default' @@new_mode flag names see sql_class.h /NEW_MODE_ 
+  These need to be be kept in the same order as the value of definitions above
+*/
+static const char *new_mode_all_names[]=
+{
+  "FIX_DISK_TMPTABLE_COSTS",
+  "FIX_INDEX_STATS_FOR_ALL_NULLS",
+  "FIX_INDEX_LOOKUP_COST",
+  "TEST_WARNING1",                       // Default from here, See NEW_MODE_MAX
+  "TEST_WARNING2",
+  0
+};
+
+static int new_mode_hidden_names[] =
+{
+  3,  // TEST_WARNING1
+  4,  // TEST_WARNING2
+  -1  // End of list
+};
+
+/*
+  @@new_mode flag names that are now default and thus not configurable
+  see previous comment
+*/
+const char **new_mode_default_names= &new_mode_all_names[NEW_MODE_MAX];
+
+
+/*
+  @brief
+    Emit warnings if the value of @@new_mode in *v contains flags that are
+    already included in the default behavior.
+
+  @param v INOUT  Bitmap where bits represent indexes in new_mode_all_names
+                  array.
+                  Bits representing obsolete elements will be cleared.
+*/
+
+void check_new_mode_value(THD *thd, ulonglong *v)
+{
+  ulonglong vl= *v >> NEW_MODE_MAX;
+  for (uint i=0; new_mode_default_names[i]; i++)
+  {
+    if ((1ULL<<i) & vl)
+    {
+      char buf1[NAME_CHAR_LEN*2 + 3];
+      strxnmov(buf1, sizeof(buf1)-1, "new_mode=", new_mode_default_names[i], 0);
+      my_error(ER_VARIABLE_IGNORED, MYF(ME_WARNING), buf1);
+      (*v)&= ~(1ULL << (i+NEW_MODE_MAX));
+    }
+  }
+}
+
+static bool check_new_mode_var_value(sys_var *self, THD *thd, set_var *var)
+{
+  check_new_mode_value(thd, &var->save_result.ulonglong_value);
+  return false;
+}
+
+static Sys_var_set Sys_new_behavior(
+       "new_mode",
+       "Used to introduce new behavior to existing MariaDB versions",
+       SESSION_VAR(new_behavior), CMD_LINE(REQUIRED_ARG),
+       new_mode_all_names, DEFAULT(0),
+       NO_MUTEX_GUARD, NOT_IN_BINLOG, ON_CHECK(check_new_mode_var_value), 0, 0,
+       new_mode_hidden_names);
+
 #if defined(HAVE_OPENSSL) && !defined(EMBEDDED_LIBRARY)
 #define SSL_OPT(X) CMD_LINE(REQUIRED_ARG,X)
 #else
@@ -4182,7 +4268,7 @@ static Sys_var_mybool Sys_sync_frm(
        GLOBAL_VAR(opt_sync_frm), CMD_LINE(OPT_ARG),
        DEFAULT(TRUE));
 
-static char *system_time_zone_ptr;
+READ_ONLY_SYSVAR static char *system_time_zone_ptr;
 static Sys_var_charptr Sys_system_time_zone(
        "system_time_zone", "The server system time zone",
        READ_ONLY GLOBAL_VAR(system_time_zone_ptr),
@@ -4518,7 +4604,7 @@ static Sys_var_charptr Sys_version(
        CMD_LINE_HELP_ONLY,
        DEFAULT(server_version));
 
-static char *server_version_comment_ptr;
+READ_ONLY_SYSVAR static char *server_version_comment_ptr;
 static Sys_var_charptr Sys_version_comment(
        "version_comment", "Value of the COMPILATION_COMMENT option "
        "specified by CMake when building MariaDB, for example "
@@ -4527,14 +4613,14 @@ static Sys_var_charptr Sys_version_comment(
        CMD_LINE_HELP_ONLY,
        DEFAULT(MYSQL_COMPILATION_COMMENT));
 
-static char *server_version_compile_machine_ptr;
+READ_ONLY_SYSVAR static char *server_version_compile_machine_ptr;
 static Sys_var_charptr Sys_version_compile_machine(
        "version_compile_machine", "The machine type or architecture "
        "MariaDB was built on, for example i686",
        READ_ONLY GLOBAL_VAR(server_version_compile_machine_ptr),
        CMD_LINE_HELP_ONLY, DEFAULT(DEFAULT_MACHINE));
 
-static char *server_version_compile_os_ptr;
+READ_ONLY_SYSVAR static char *server_version_compile_os_ptr;
 static Sys_var_charptr Sys_version_compile_os(
        "version_compile_os", "Operating system that MariaDB was built "
        "on, for example debian-linux-gnu",
@@ -4543,20 +4629,20 @@ static Sys_var_charptr Sys_version_compile_os(
        DEFAULT(SYSTEM_TYPE));
 
 #include <source_revision.h>
-static char *server_version_source_revision;
+READ_ONLY_SYSVAR static char *server_version_source_revision;
 static Sys_var_charptr Sys_version_source_revision(
        "version_source_revision", "Source control revision id for MariaDB source code",
        READ_ONLY GLOBAL_VAR(server_version_source_revision),
        CMD_LINE_HELP_ONLY,
        DEFAULT(SOURCE_REVISION));
 
-static char *malloc_library;
+READ_ONLY_SYSVAR static char *malloc_library;
 static Sys_var_charptr Sys_malloc_library(
        "version_malloc_library", "Version of the used malloc library",
        READ_ONLY GLOBAL_VAR(malloc_library), CMD_LINE_HELP_ONLY,
        DEFAULT(guess_malloc_library()));
 
-static char *ssl_library;
+READ_ONLY_SYSVAR static char *ssl_library;
 static Sys_var_charptr Sys_ssl_library(
        "version_ssl_library", "Version of the used SSL library",
        READ_ONLY GLOBAL_VAR(ssl_library), CMD_LINE_HELP_ONLY,
@@ -4895,7 +4981,7 @@ static Sys_var_bit Sys_foreign_key_checks(
        " (including ON UPDATE and ON DELETE behavior) InnoDB tables are checked,"
        " while if set to 0, they are not checked. 0 is not recommended for normal "
        "use, though it can be useful in situations where you know the data is "
-       "consistent, but want to reload data in a different order from that that "
+       "consistent, but want to reload data in a different order from that "
        "specified by parent/child relationships. Setting this variable to 1 does "
        "not retrospectively check for inconsistencies introduced while set to 0",
        SESSION_VAR(option_bits), NO_CMD_LINE,
@@ -5174,9 +5260,10 @@ static Sys_var_uint Sys_group_concat_max_len(
        "group_concat_max_len",
        "The maximum length of the result of function GROUP_CONCAT()",
        SESSION_VAR(group_concat_max_len), CMD_LINE(REQUIRED_ARG),
-       VALID_RANGE(4, UINT_MAX32), DEFAULT(1024*1024), BLOCK_SIZE(1));
+       VALID_RANGE(4, MAX_MAX_ALLOWED_PACKET), DEFAULT(1024*1024),
+       BLOCK_SIZE(1));
 
-static char *glob_hostname_ptr;
+READ_ONLY_SYSVAR static char *glob_hostname_ptr;
 static Sys_var_charptr Sys_hostname(
        "hostname", "Server host name",
        READ_ONLY GLOBAL_VAR(glob_hostname_ptr), NO_CMD_LINE,
@@ -5227,7 +5314,7 @@ static Sys_var_mybool Sys_keep_files_on_create(
        NO_MUTEX_GUARD, NOT_IN_BINLOG, ON_CHECK(0), ON_UPDATE(0),
        DEPRECATED_NO_REPLACEMENT(1008));
 
-static char *license;
+READ_ONLY_SYSVAR static char *license;
 static Sys_var_charptr Sys_license(
        "license", "The type of license the server has",
        READ_ONLY GLOBAL_VAR(license), NO_CMD_LINE,
@@ -5463,12 +5550,13 @@ static Sys_var_have Sys_have_symlink(
 #  define SANITIZER_MODE "MSAN"
 # endif
 
-static char *have_sanitizer;
+READ_ONLY_SYSVAR static char *have_sanitizer;
 static Sys_var_charptr Sys_have_santitizer(
        "have_sanitizer",
        "If the server is compiled with sanitize (compiler option), this "
        "variable is set to the sanitizer mode used. Possible values are "
-       "ASAN (Address sanitizer) or UBSAN (The Undefined Behavior Sanitizer)",
+       "ASAN (Address sanitizer) and/or UBSAN (Undefined Behavior Sanitizer),"
+       " or MSAN (memory sanitizer)",
         READ_ONLY GLOBAL_VAR(have_sanitizer), NO_CMD_LINE,
        DEFAULT(SANITIZER_MODE));
 #endif /* defined(__SANITIZE_ADDRESS__) || defined(WITH_UBSAN) */
@@ -5586,7 +5674,7 @@ static Sys_var_charptr_fscs Sys_relay_log(
 static Sys_var_charptr_fscs Sys_relay_log_index(
        "relay_log_index", "The location and name to use for the file "
        "that keeps a list of the last relay logs",
-       READ_ONLY GLOBAL_VAR(relay_log_index), NO_CMD_LINE,
+       PREALLOCATED READ_ONLY GLOBAL_VAR(relay_log_index), NO_CMD_LINE,
        DEFAULT(0));
 
 /*
@@ -5596,19 +5684,19 @@ static Sys_var_charptr_fscs Sys_relay_log_index(
 */
 static Sys_var_charptr_fscs Sys_binlog_index(
        "log_bin_index", "File that holds the names for last binary log files",
-       READ_ONLY GLOBAL_VAR(log_bin_index), NO_CMD_LINE,
+       PREALLOCATED READ_ONLY GLOBAL_VAR(log_bin_index), NO_CMD_LINE,
        DEFAULT(0));
 
 static Sys_var_charptr_fscs Sys_relay_log_basename(
        "relay_log_basename",
        "The full path of the relay log file names, excluding the extension",
-       READ_ONLY GLOBAL_VAR(relay_log_basename), NO_CMD_LINE,
+       PREALLOCATED READ_ONLY GLOBAL_VAR(relay_log_basename), NO_CMD_LINE,
        DEFAULT(0));
 
 static Sys_var_charptr_fscs Sys_log_bin_basename(
        "log_bin_basename",
        "The full path of the binary log file names, excluding the extension",
-       READ_ONLY GLOBAL_VAR(log_bin_basename), NO_CMD_LINE,
+       PREALLOCATED READ_ONLY GLOBAL_VAR(log_bin_basename), NO_CMD_LINE,
        DEFAULT(0));
 
 static Sys_var_charptr_fscs Sys_relay_log_info_file(
@@ -5875,18 +5963,20 @@ Sys_slave_net_timeout(
 */
 
 ulonglong Sys_var_multi_source_ulonglong::
-get_master_info_ulonglong_value(THD *thd) const
+get_master_info_ulonglong_value(THD *thd, bool with_lock) const
 {
   Master_info *mi;
   ulonglong res= 0;                                  // Default value
-  mysql_mutex_unlock(&LOCK_global_system_variables);
+  if (with_lock)
+    mysql_mutex_unlock(&LOCK_global_system_variables);
   if ((mi= get_master_info(&thd->variables.default_master_connection,
                            Sql_condition::WARN_LEVEL_WARN)))
   {
     res= (mi->*mi_accessor_func)();
     mi->release();
   }
-  mysql_mutex_lock(&LOCK_global_system_variables);
+  if (with_lock)
+    mysql_mutex_lock(&LOCK_global_system_variables);
   return res;
 }
   
@@ -6212,7 +6302,7 @@ static Sys_var_ulong Sys_wsrep_slave_threads(
        GLOBAL_VAR(wsrep_slave_threads), CMD_LINE(REQUIRED_ARG),
        VALID_RANGE(1, 512), DEFAULT(1), BLOCK_SIZE(1),
        NO_MUTEX_GUARD, NOT_IN_BINLOG,
-       ON_CHECK(0),
+       ON_CHECK(wsrep_slave_threads_check),
        ON_UPDATE(wsrep_slave_threads_update));
 
 static Sys_var_charptr Sys_wsrep_dbug_option(
@@ -6347,7 +6437,7 @@ static Sys_var_charptr Sys_wsrep_start_position (
        CMD_LINE(REQUIRED_ARG),
        DEFAULT(WSREP_START_POSITION_ZERO),
        NO_MUTEX_GUARD, NOT_IN_BINLOG,
-       ON_CHECK(wsrep_start_position_check), 
+       ON_CHECK(wsrep_start_position_check),
        ON_UPDATE(wsrep_start_position_update));
 
 static Sys_var_ulong Sys_wsrep_max_ws_size (
@@ -6360,7 +6450,9 @@ static Sys_var_ulong Sys_wsrep_max_ws_size (
 static Sys_var_ulong Sys_wsrep_max_ws_rows (
        "wsrep_max_ws_rows", "Max number of rows in write set",
        GLOBAL_VAR(wsrep_max_ws_rows), CMD_LINE(REQUIRED_ARG),
-       VALID_RANGE(0, 1048576), DEFAULT(0), BLOCK_SIZE(1));
+       VALID_RANGE(0, 1048576), DEFAULT(0),
+       BLOCK_SIZE(1), NO_MUTEX_GUARD, NOT_IN_BINLOG,
+       ON_CHECK(wsrep_max_ws_rows_check), ON_UPDATE(0));
 
 static Sys_var_charptr Sys_wsrep_notify_cmd(
        "wsrep_notify_cmd", "",
@@ -6448,7 +6540,9 @@ static const char *wsrep_binlog_format_names[]=
 static Sys_var_enum Sys_wsrep_forced_binlog_format(
        "wsrep_forced_binlog_format", "binlog format to take effect over user's choice",
        GLOBAL_VAR(wsrep_forced_binlog_format), CMD_LINE(REQUIRED_ARG),
-       wsrep_binlog_format_names, DEFAULT(BINLOG_FORMAT_UNSPEC));
+       wsrep_binlog_format_names, DEFAULT(BINLOG_FORMAT_UNSPEC),
+       NO_MUTEX_GUARD, NOT_IN_BINLOG,
+       ON_CHECK(wsrep_forced_binlog_format_check));
 
 static Sys_var_mybool Sys_wsrep_recover_datadir(
        "wsrep_recover", "Recover database state after crash and exit",
@@ -6467,9 +6561,10 @@ static Sys_var_ulong Sys_wsrep_mysql_replication_bundle(
 
 static Sys_var_mybool Sys_wsrep_slave_FK_checks(
        "wsrep_slave_FK_checks", "Should slave thread do "
-       "foreign key constraint checks",
+       "foreign key constraint checks (deprecated, has no effect)",
        GLOBAL_VAR(wsrep_slave_FK_checks), 
-       CMD_LINE(OPT_ARG), DEFAULT(TRUE));
+       CMD_LINE(OPT_ARG), DEFAULT(TRUE), NO_MUTEX_GUARD, NOT_IN_BINLOG,
+       ON_CHECK(0), ON_UPDATE(0), DEPRECATED(1010, "")); // since 10.6.26
 
 static Sys_var_mybool Sys_wsrep_slave_UK_checks(
        "wsrep_slave_UK_checks", "Should slave thread do "
@@ -6501,7 +6596,7 @@ static Sys_var_enum Sys_wsrep_trx_fragment_unit(
       wsrep_fragment_units,
       DEFAULT(WSREP_FRAG_BYTES),
       NO_MUTEX_GUARD, NOT_IN_BINLOG,
-      ON_CHECK(0),
+      ON_CHECK(wsrep_trx_fragment_unit_check),
       ON_UPDATE(wsrep_trx_fragment_unit_update));
 
 extern const char *wsrep_SR_store_types[];
@@ -6547,7 +6642,7 @@ static Sys_var_mybool Sys_wsrep_gtid_mode(
        "ignored (backward compatibility)",
        GLOBAL_VAR(wsrep_gtid_mode), CMD_LINE(OPT_ARG), DEFAULT(FALSE));
 
-static char *wsrep_patch_version_ptr;
+READ_ONLY_SYSVAR static char *wsrep_patch_version_ptr;
 static Sys_var_charptr Sys_wsrep_patch_version(
        "wsrep_patch_version", "Wsrep patch version, for example wsrep_25.10",
        READ_ONLY GLOBAL_VAR(wsrep_patch_version_ptr), CMD_LINE_HELP_ONLY,
@@ -6630,7 +6725,7 @@ static Sys_var_charptr_fscs Sys_ignore_db_dirs(
        "Specifies a directory to add to the ignore list when collecting "
        "database names from the datadir. Put a blank argument to reset "
        "the list accumulated so far",
-       READ_ONLY GLOBAL_VAR(opt_ignore_db_dirs), 
+       PREALLOCATED READ_ONLY GLOBAL_VAR(opt_ignore_db_dirs),
        CMD_LINE(REQUIRED_ARG, OPT_IGNORE_DB_DIRECTORY),
        DEFAULT(0));
 

@@ -7,7 +7,7 @@
 #
 # Testing of atomic create table with crashes in a lot of different places
 #
-# This is very similar to the alter_table.test, but includes testing of
+# This is very similar to the alter_table.inc, but includes testing of
 # triggers in with ALTER TABLE .. RENAME.
 #
 
@@ -91,7 +91,7 @@ while ($e < $engine_count)
       --disable_reconnect
       --eval set @@debug_dbug="+d,$crash",@debug_crash_counter=1
       let $errno=0;
-      --error 0,2013
+      --error 0,2013,2026
       --eval $statement;
       let $error=$errno;
       --enable_reconnect

@@ -1349,6 +1349,8 @@ backup_files(ds_ctxt *ds_data, const char *from)
 			}
 		}
 	}
+	if (!backup_mroonga_files_from_datadir(ds_data, from))
+		goto out;
 	msg("Finished backing up non-InnoDB tables and files");
 out:
 	datadir_iter_free(it);
@@ -1515,7 +1517,9 @@ ibx_copy_incremental_over_full()
 						      "aws-kms-key")) ||
 		    !(ret = backup_files_from_datadir(ds_data,
 						      xtrabackup_incremental_dir,
-						      "aria_log")))
+						      "aria_log")) ||
+		    !(ret = backup_mroonga_files_from_datadir(ds_data,
+						      xtrabackup_incremental_dir)))
 			goto cleanup;
 
 		/* copy supplementary files */
@@ -1536,13 +1540,17 @@ ibx_copy_incremental_over_full()
 
 		if (directory_exists(ROCKSDB_BACKUP_DIR, false)) {
 			if (my_rmtree(ROCKSDB_BACKUP_DIR, MYF(0))) {
-				die("Can't remove " ROCKSDB_BACKUP_DIR);
+				msg("Can't remove " ROCKSDB_BACKUP_DIR);
+				ret = false;
+				goto cleanup;
 			}
 		}
 		snprintf(path, sizeof(path), "%s/" ROCKSDB_BACKUP_DIR, xtrabackup_incremental_dir);
 		if (directory_exists(path, false)) {
 			if (my_mkdir(ROCKSDB_BACKUP_DIR, 0777, MYF(0))) {
-				die("my_mkdir failed for " ROCKSDB_BACKUP_DIR);
+				msg("my_mkdir failed for " ROCKSDB_BACKUP_DIR);
+				ret = false;
+				goto cleanup;
 			}
 			ds_data->copy_or_move_dir(path, ROCKSDB_BACKUP_DIR, true, true);
 		}
@@ -1749,7 +1757,7 @@ copy_back()
 
 	for (uint i = 1; i <= TRX_SYS_MAX_UNDO_SPACES; i++) {
 		char filename[20];
-		sprintf(filename, "undo%03u", i);
+		snprintf(filename, sizeof(filename), "undo%03u", i);
 		if (!file_exists(filename)) {
 			break;
 		}
@@ -1948,6 +1956,14 @@ decrypt_decompress_file(const char *filepath, uint thread_n)
 
 		msg(thread_n,"%s\n", message.str().c_str());
 
+                /* all valid *.qp files are table-name-safe */
+                for (const char *s=filepath; *s; s++)
+                  if (!isalnum(*s) && !strchr("-.@/_#", *s))
+                  {
+                    msg(thread_n,"Error: invalid file name\n");
+                    return(false);
+                  }
+
 	 	if (system(cmd.str().c_str()) != 0) {
 	 		return(false);
 	 	}
@@ -2063,6 +2079,47 @@ bool backup_files_from_datadir(ds_ctxt_t *ds_data,
 			pname = info.name;
 
 		if (!starts_with(pname, prefix))
+			continue;
+
+		if (xtrabackup_prepare && xtrabackup_incremental_dir &&
+			file_exists(info.name))
+			unlink(info.name);
+
+		std::string full_path(dir_path);
+		full_path.append(1, '/').append(info.name);
+		if (!(ret = ds_data->copy_file(full_path.c_str() , info.name, 1)))
+			break;
+	}
+	os_file_closedir(dir);
+	return ret;
+}
+
+bool backup_mroonga_files_from_datadir(ds_ctxt_t *ds_data,
+                                       const char *dir_path)
+{
+	os_file_dir_t dir= os_file_opendir(dir_path);
+	if (dir == IF_WIN(INVALID_HANDLE_VALUE, nullptr)) return false;
+
+	os_file_stat_t info;
+	bool ret= true;
+	while (os_file_readdir_next_file(dir_path, dir, &info) == 0)
+	{
+
+		if (info.type != OS_FILE_TYPE_FILE)
+			continue;
+
+		const char *pname = strrchr(info.name, '/');
+#ifdef _WIN32
+		if (const char *last = strrchr(info.name, '\\'))
+		{
+			if (!pname || last > pname)
+				pname = last;
+		}
+#endif
+		if (!pname)
+			pname = info.name;
+
+		if (!strstr(pname, ".mrn"))
 			continue;
 
 		if (xtrabackup_prepare && xtrabackup_incremental_dir &&

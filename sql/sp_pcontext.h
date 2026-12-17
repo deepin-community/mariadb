@@ -83,6 +83,27 @@ public:
                                          uint *row_field_offset);
 };
 
+
+/*
+  This class stores FETCH statement target variables:
+    FETCH cur INTO t1, t2, t2;
+  Targets can be:
+  - Local SP variables
+  - PACKAGE BODY variables
+*/
+class sp_fetch_target: public Sql_alloc,
+                       public sp_rcontext_addr
+{
+public:
+  LEX_CSTRING name;
+
+  sp_fetch_target(const LEX_CSTRING &name_arg, const sp_rcontext_addr &addr)
+   :sp_rcontext_addr(addr),
+    name(name_arg)
+  { }
+};
+
+
 ///////////////////////////////////////////////////////////////////////////
 
 /// This class represents an SQL/PSM label. Can refer to the identifier
@@ -352,7 +373,7 @@ public:
 ///
 /// sp_pcontext objects are organized in a tree according to the following
 /// rules:
-///   - one sp_pcontext object corresponds for for each BEGIN..END block;
+///   - one sp_pcontext object corresponds for each BEGIN..END block;
 ///   - one sp_pcontext object corresponds for each exception handler;
 ///   - one additional sp_pcontext object is created to contain
 ///     Stored Program parameters.
@@ -464,6 +485,20 @@ public:
   /// slots needed for variables during the runtime phase.
   uint max_var_index() const
   { return m_max_var_index; }
+
+  /// @return the offset of the first variable on this context
+  uint first_variable_offset() const
+  { return m_var_offset; }
+
+  /// @return the offset of the variable which will be
+  /// declared immediately after this context.
+  /// Such a declaration is possible after a cursor with parameters
+  ///   CURSOR cur(c0 INT,c1 INT);
+  ///   x1 INT;
+  /// In the above example, the context containing c0 and c1 will return
+  /// the offset of x1.
+  uint after_last_variable_offset() const
+  { return m_var_offset + m_max_var_index; }
 
   /// @return the current number of variables used in the parent contexts
   /// (from the root), including this context.

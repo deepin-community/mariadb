@@ -212,22 +212,22 @@ TABLE_FIELD_TYPE proc_table_fields[MYSQL_PROC_FIELD_COUNT] =
   },
   {
     { STRING_WITH_LEN("character_set_client") },
-    { STRING_WITH_LEN("char(32)") },
+    { STRING_WITH_LEN("char(32)") + CAN_BE_NULL },
     { STRING_WITH_LEN("utf8mb") }
   },
   {
     { STRING_WITH_LEN("collation_connection") },
-    { STRING_WITH_LEN("char(") },
+    { STRING_WITH_LEN("char(") + CAN_BE_NULL },
     { STRING_WITH_LEN("utf8mb") }
   },
   {
     { STRING_WITH_LEN("db_collation") },
-    { STRING_WITH_LEN("char(") },
+    { STRING_WITH_LEN("char(") + CAN_BE_NULL },
     { STRING_WITH_LEN("utf8mb") }
   },
   {
     { STRING_WITH_LEN("body_utf8") },
-    { STRING_WITH_LEN("longblob") },
+    { STRING_WITH_LEN("longblob") + CAN_BE_NULL },
     { NULL, 0 }
   },
   {
@@ -412,7 +412,7 @@ Stored_routine_creation_ctx::load_from_db(THD *thd,
     from the disk.
   */
 
-  if (!db_cl)
+  if (!db_cl && name->m_db.length)
     db_cl= get_default_db_collation(thd, name->m_db.str);
 
   /* Create the context. */
@@ -1198,7 +1198,7 @@ Sp_handler::sp_drop_routine_internal(THD *thd,
   sp_cache **spc= get_cache(thd);
   DBUG_ASSERT(spc);
   if ((sp= sp_cache_lookup(spc, name)))
-    sp_cache_flush_obsolete(spc, &sp);
+    sp_cache_remove(spc, &sp);
   /* Drop statistics for this stored program from performance schema. */
   MYSQL_DROP_SP(type(), name->m_db.str, static_cast<uint>(name->m_db.length),
                         name->m_name.str, static_cast<uint>(name->m_name.length));
@@ -2487,8 +2487,12 @@ is_package_public_routine(THD *thd,
 {
   sp_head *sp= NULL;
   Database_qualified_name tmp(db, package);
-  bool ret= sp_handler_package_spec.
-              sp_cache_routine_reentrant(thd, &tmp, &sp);
+
+  Dummy_error_handler err_handler;
+  thd->push_internal_handler(&err_handler);
+  bool ret= sp_handler_package_spec.sp_cache_routine_reentrant(thd, &tmp, &sp);
+  thd->pop_internal_handler();
+
   sp_package *spec= (!ret && sp) ? sp->get_package() : NULL;
   return spec && spec->m_routine_declarations.find(routine, type);
 }
@@ -2897,10 +2901,12 @@ int Sp_handler::sp_cache_routine(THD *thd,
   DBUG_ASSERT(spc);
 
   *sp= sp_cache_lookup(spc, name);
+  thd->set_sp_cache_version_if_needed(sp_cache_version());
 
   if (*sp)
   {
-    sp_cache_flush_obsolete(spc, sp);
+    if ((*sp)->sp_cache_version() < thd->sp_cache_version())
+      sp_cache_remove(spc, sp);
     if (*sp)
       DBUG_RETURN(SP_OK);
   }

@@ -1179,7 +1179,10 @@ drop table t1,t2,t3;
 # new table creation/renaming is NOT blocked if old encoded table present
 #
 let $MYSQLD_DATADIR= `select @@datadir`;
-create table `#mysql50#t-1` (a int) engine=myisam;
+create table t1 (a int) engine=myisam;
+--move_file $MYSQLD_DATADIR/test/t1.frm $MYSQLD_DATADIR/test/t-1.frm
+--move_file $MYSQLD_DATADIR/test/t1.MYI $MYSQLD_DATADIR/test/t-1.MYI
+--move_file $MYSQLD_DATADIR/test/t1.MYD $MYSQLD_DATADIR/test/t-1.MYD
 insert into `#mysql50#t-1` values (1);
 show tables;
 create table `t-1` (a int);
@@ -1947,6 +1950,23 @@ SET NAMES DEFAULT;
 --echo # End of 10.5 Test
 
 --echo #
+--echo # MDEV-39002: Diagnostics area assertion failure upon CREATE TABLE
+--echo #
+
+--error ER_CANT_AGGREGATE_2COLLATIONS
+CREATE TABLE t1 (a INT, b VARCHAR(8) DEFAULT (IFNULL(a,''))) CHARSET swe7;
+
+--echo # Test Item_func_case_abbreviation2 (IF, NVL2, IFNULL) with collation mismatch in DEFAULT
+--error ER_CANT_AGGREGATE_2COLLATIONS
+CREATE TABLE t1 (a VARCHAR(8) CHARSET latin1, b VARCHAR(8) DEFAULT (IFNULL(_latin1'x', _swe7'y'))) CHARSET utf8;
+--error ER_CANT_AGGREGATE_2COLLATIONS
+CREATE TABLE t1 (a VARCHAR(8) CHARSET latin1, b VARCHAR(8) DEFAULT (IF(1, _latin1'x', _swe7'y'))) CHARSET utf8;
+--error ER_CANT_AGGREGATE_2COLLATIONS
+CREATE TABLE t1 (a VARCHAR(8) CHARSET latin1, b VARCHAR(8) DEFAULT (NVL2(1, _latin1'x', _swe7'y'))) CHARSET utf8;
+
+--echo End of 10.11 tests
+
+--echo #
 --echo # MDEV-35318 Assertion `tl->jtbm_subselect' failed in JOIN::calc_allowed_top_level_tables on 2nd execution of PS
 --echo #
 
@@ -2002,3 +2022,22 @@ EXECUTE stmt USING 4;
 DROP TABLE t;
 
 --echo # End of 11.7 Test
+
+--echo #
+--echo # MDEV-36104 Server crashes when reading information_schema.COLUMNS after creating a table with virtual columns using the GIS data type
+--echo #
+--error ER_ILLEGAL_PARAMETER_DATA_TYPES2_FOR_OPERATION
+create table t (a point generated always as (1) stored,b int generated always as (1) virtual);
+set sql_mode='';
+create table t (a point generated always as (1) stored,b int generated always as (1) virtual);
+set sql_mode=default;
+select column_name,column_type from information_schema.columns where table_name='t';
+--enable_prepare_warnings
+show create table t;
+--disable_prepare_warnings
+--error ER_CANT_CREATE_GEOMETRY_OBJECT
+insert t () values ();
+alter table t add column c int, drop column a, drop column b;
+drop table t;
+
+--echo # End of 11.8 Test

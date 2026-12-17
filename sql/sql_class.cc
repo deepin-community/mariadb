@@ -1,6 +1,6 @@
 /*
    Copyright (c) 2000, 2015, Oracle and/or its affiliates.
-   Copyright (c) 2008, 2024, MariaDB Corporation.
+   Copyright (c) 2008, 2026, MariaDB plc.
 
    This program is free software; you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -60,6 +60,7 @@
 #include "lock.h"
 #include "wsrep_mysqld.h"
 #include "sql_connect.h"
+#include "sql_cursor.h"                         //Select_materialize
 #ifdef WITH_WSREP
 #include "wsrep_thd.h"
 #include "wsrep_trans_observer.h"
@@ -86,7 +87,7 @@ char empty_c_string[1]= {0};    /* used for not defined db */
 extern "C" const uchar *get_var_key(const void *entry_, size_t *length,
                                     my_bool)
 {
-  auto entry= static_cast<const user_var_entry *>(entry_);
+  const user_var_entry *entry= static_cast<const user_var_entry *>(entry_);
   *length= entry->name.length;
   return reinterpret_cast<const uchar *>(entry->name.str);
 }
@@ -97,7 +98,6 @@ extern "C" void free_user_var(void *entry_)
   char *pos= (char*) entry+ALIGN_SIZE(sizeof(*entry));
   if (entry->value && entry->value != pos)
     my_free(entry->value);
-  my_free(entry);
 }
 
 /* Functions for last-value-from-sequence hash */
@@ -105,7 +105,7 @@ extern "C" void free_user_var(void *entry_)
 extern "C" const uchar *get_sequence_last_key(const void *entry_,
                                               size_t *length, my_bool)
 {
-  auto *entry= static_cast<const SEQUENCE_LAST_VALUE *>(entry_);
+  const SEQUENCE_LAST_VALUE *entry= static_cast<const SEQUENCE_LAST_VALUE *>(entry_);
   *length= entry->length;
   return entry->key;
 }
@@ -798,6 +798,7 @@ THD::THD(my_thread_id id, bool is_wsrep_applier)
   status_var.local_memory_used= sizeof(THD);
   status_var.max_local_memory_used= status_var.local_memory_used;
   status_var.global_memory_used= 0;
+  status_var.tmp_space_used= 0;
   variables.pseudo_thread_id= thread_id;
   variables.max_mem_used= global_system_variables.max_mem_used;
   main_da.init();
@@ -814,6 +815,13 @@ THD::THD(my_thread_id id, bool is_wsrep_applier)
   init_sql_alloc(key_memory_thd_main_mem_root,
                  &main_mem_root, DEFAULT_ROOT_BLOCK_SIZE, 0,
                  MYF(MY_THREAD_SPECIFIC));
+
+  /*
+    Use MY_ROOT_USE_VMEM to keep user vars away from the heap, so that a heap
+    buffer overflow couldn't corrupt a user_var_entry and its value pointer
+  */
+  init_sql_alloc(key_memory_user_var_entry, &user_vars_memroot,
+                 256, 0, MYF(MY_THREAD_SPECIFIC | MY_ROOT_USE_VMEM));
 
   /*
     Allocation of user variables for binary logging is always done with main
@@ -910,12 +918,12 @@ THD::THD(my_thread_id id, bool is_wsrep_applier)
 
 #ifdef WITH_WSREP
   mysql_cond_init(key_COND_wsrep_thd, &COND_wsrep_thd, NULL);
-  wsrep_info[sizeof(wsrep_info) - 1] = '\0'; /* make sure it is 0-terminated */
 #endif
   /* Call to init() below requires fully initialized Open_tables_state. */
   reset_open_tables_state();
 
   init();
+
   debug_sync_init_thread(this);
 #if defined(ENABLED_PROFILING)
   profiling.set_thd(this);
@@ -1383,11 +1391,12 @@ void THD::init()
   reset_binlog_local_stmt_filter();
   /* local_memory_used was setup in THD::THD() */
   set_status_var_init(clear_for_new_connection);
+  status_var.max_tmp_space_used= status_var.tmp_space_used; // Should be 0
   status_var.max_local_memory_used= status_var.local_memory_used;
   bzero((char *) &org_status_var, sizeof(org_status_var));
   status_in_global= 0;
   start_bytes_received= 0;
-  m_last_commit_gtid.seq_no= 0;
+  bzero(&m_last_commit_gtid, sizeof(m_last_commit_gtid));
   last_stmt= NULL;
   /* Reset status of last insert id */
   arg_of_last_insert_id_function= FALSE;
@@ -1497,7 +1506,7 @@ void THD::update_all_stats()
   end_cpu_time= my_getcputime();
   end_utime=    microsecond_interval_timer();
   busy_time= end_utime - start_utime;
-  cpu_time=  end_cpu_time - start_cpu_time;
+  cpu_time=  (end_cpu_time - start_cpu_time+5)/10;
   /* In case there are bad values, 2629743 is the #seconds in a month. */
   if (cpu_time > 2629743000000ULL)
     cpu_time= 0;
@@ -1574,6 +1583,7 @@ void THD::change_user(void)
                HASH_THREAD_SPECIFIC);
   sp_caches_clear();
   opt_trace.delete_traces();
+  binlog_truncate_tmp_files();
 }
 
 /**
@@ -1701,8 +1711,22 @@ void THD::cleanup(void)
   }
   wt_thd_destroy(&transaction->wt);
 
+  bool user_vars_used= user_vars.records != 0;
   my_hash_free(&user_vars);
   my_hash_free(&sequences);
+  /*
+    MY_ROOT_USE_VMEM is expensive. If this connection used user vars,
+    let's keep one page prealloc so that the next connection on this THD
+    wouldn't need to allocate.
+  */
+  if (user_vars_used)
+  {
+    reset_root_defaults(&user_vars_memroot, user_vars_memroot.block_size,
+                        user_vars_memroot.block_size);
+    free_root(&user_vars_memroot, MYF(MY_KEEP_PREALLOC));
+  }
+  else
+    free_root(&user_vars_memroot, MYF(0));
   sp_caches_clear();
   auto_inc_intervals_forced.empty();
   auto_inc_intervals_in_cur_stmt_for_binlog.empty();
@@ -1730,6 +1754,7 @@ void THD::cleanup(void)
 
 void THD::free_connection()
 {
+  DBUG_ENTER("free_connection");
   DBUG_ASSERT(free_connection_done == 0);
   my_free(const_cast<char*>(db.str));
   db= null_clex_str;
@@ -1756,6 +1781,9 @@ void THD::free_connection()
   profiling.restart();                          // Reset profiling
 #endif
   debug_sync_reset_thread(this);
+  DBUG_ASSERT(status_var.tmp_space_used == 0 ||
+              !debug_assert_on_not_freed_memory);
+  DBUG_VOID_RETURN;
 }
 
 /*
@@ -1863,6 +1891,7 @@ THD::~THD()
 #endif
   main_lex.free_set_stmt_mem_root();
   free_root(&main_mem_root, MYF(0));
+  free_root(&user_vars_memroot, MYF(0));
   my_free(m_token_array);
   my_free(killed_err);
   main_da.free_memory();
@@ -2156,7 +2185,7 @@ void THD::disconnect()
 
 #ifdef SIGNAL_WITH_VIO_CLOSE
   /*
-    Since a active vio might might have not been set yet, in
+    Since a active vio might have not been set yet, in
     any case save a reference to avoid closing a inexistent
     one or closing the vio twice if there is a active one.
   */
@@ -2265,6 +2294,10 @@ int THD::killed_errno()
     DBUG_RETURN(ER_CONNECTION_KILLED);
   case KILL_QUERY:
   case KILL_QUERY_HARD:
+#ifdef WITH_WSREP
+  if (WSREP(this))
+    wsrep_report_query_interrupted(this, __FILE__, __LINE__);
+#endif /* WITH_WSREP */
     DBUG_RETURN(ER_QUERY_INTERRUPTED);
   case KILL_TIMEOUT:
   case KILL_TIMEOUT_HARD:
@@ -2482,7 +2515,7 @@ void THD::cleanup_after_query()
   if (!in_active_multi_stmt_transaction())
     wsrep_affected_rows= 0;
 #endif /* WITH_WSREP */
-
+  gap_tracker_data.init();
   DBUG_VOID_RETURN;
 }
 
@@ -3560,6 +3593,7 @@ int select_export::send_data(List<Item> &items)
   tmp.length(0);
 
   row_count++;
+  thd->server_status|= SERVER_STATUS_RETURNED_ROW;
   Item *item;
   uint used_length=0,items_left=items.elements;
   List_iterator_fast<Item> li(items);
@@ -3834,6 +3868,7 @@ int select_dump::send_data(List<Item> &items)
       goto err;
     }
   }
+  thd->server_status|= SERVER_STATUS_RETURNED_ROW;
   DBUG_RETURN(0);
 err:
   DBUG_RETURN(1);
@@ -3967,7 +4002,7 @@ bool select_max_min_finder_subselect::cmp_time()
 {
   Item *maxmin= ((Item_singlerow_subselect *)item)->element_index(0);
   THD *thd= current_thd;
-  auto val1= cache->val_time_packed(thd), val2= maxmin->val_time_packed(thd);
+  longlong val1= cache->val_time_packed(thd), val2= maxmin->val_time_packed(thd);
 
   /* Ignore NULLs for ANY and keep them for ALL subqueries */
   if (cache->null_value)
@@ -4285,7 +4320,7 @@ C_MODE_START
 static const uchar *get_statement_id_as_hash_key(const void *record,
                                                  size_t *key_length, my_bool)
 {
-  auto statement= static_cast<const Statement *>(record);
+  const Statement *statement= static_cast<const Statement *>(record);
   *key_length= sizeof(statement->id);
   return reinterpret_cast<const uchar *>(&(statement)->id);
 }
@@ -4298,7 +4333,7 @@ static void delete_statement_as_hash_key(void *key)
 static const uchar *get_stmt_name_hash_key(const void *entry_, size_t *length,
                                            my_bool)
 {
-  auto entry= static_cast<const Statement *>(entry_);
+  const Statement *entry= static_cast<const Statement *>(entry_);
   *length= entry->name.length;
   return reinterpret_cast<const uchar *>(entry->name.str);
 }
@@ -4466,6 +4501,18 @@ bool my_var_sp_row_field::set(THD *thd, Item *item)
 }
 
 
+sp_rcontext *THD::get_rcontext(const sp_rcontext_addr &addr)
+{
+  return addr.rcontext_handler()->get_rcontext(spcont);
+}
+
+
+Item_field *THD::get_variable(const sp_rcontext_addr &addr)
+{
+  return get_rcontext(addr)->get_variable(addr.offset());
+}
+
+
 bool select_dumpvar::send_data_to_var_list(List<Item> &items)
 {
   DBUG_ENTER("select_dumpvar::send_data_to_var_list");
@@ -4478,6 +4525,7 @@ bool select_dumpvar::send_data_to_var_list(List<Item> &items)
     if (mv->set(thd, item))
       DBUG_RETURN(true);
   }
+  thd->server_status|= SERVER_STATUS_RETURNED_ROW;
   DBUG_RETURN(false);
 }
 
@@ -4497,6 +4545,7 @@ int select_dumpvar::send_data(List<Item> &items)
       send_data_to_var_list(items))
     DBUG_RETURN(1);
 
+  thd->server_status|= SERVER_STATUS_RETURNED_ROW;
   DBUG_RETURN(thd->is_error());
 }
 
@@ -4595,6 +4644,7 @@ int select_materialize_with_stats::send_data(List<Item> &items)
     return 0;
 
   ++count_rows;
+  thd->server_status|= SERVER_STATUS_RETURNED_ROW;
 
   while ((cur_item= item_it++))
   {
@@ -4806,9 +4856,8 @@ change_security_context(THD *thd,
   DBUG_ASSERT(definer_user->str && definer_host->str);
 
   *backup= NULL;
-  needs_change= (strcmp(definer_user->str, thd->security_ctx->priv_user) ||
-                 !Lex_ident_host(*definer_host).
-                   streq(Lex_cstring_strlen(thd->security_ctx->priv_host)));
+  needs_change= !thd->security_ctx->is_priv_user(*definer_user,
+                                                 *definer_host);
   if (needs_change)
   {
     if (acl_getroot(this, *definer_user, *definer_host, *definer_host, *db))
@@ -4835,14 +4884,21 @@ Security_context::restore_security_context(THD *thd,
 #endif
 
 
-bool Security_context::user_matches(Security_context *them)
+/**
+  check that `this` is not system or pre-auth thread and
+  is owned by the same account as in `them`
+
+  Note that it's not symmetric, it's used in KILL/SHOW commands
+  to see whether "them" can kill/see "us", never the other way around!
+*/
+bool Security_context::priv_user_matches(const Security_context *them) const
 {
-  return ((user != NULL) && (them->user != NULL) &&
-          !strcmp(user, them->user));
+  return user && is_priv_user(Lex_cstring_strlen(them->priv_user),
+                              Lex_cstring_strlen(them->priv_host));
 }
 
 bool Security_context::is_priv_user(const LEX_CSTRING &user,
-                                    const LEX_CSTRING &host)
+                                    const LEX_CSTRING &host) const
 {
   return ((user.str != NULL) && (host.str != NULL) &&
           !strcmp(user.str, priv_user) &&
@@ -5150,10 +5206,10 @@ extern "C" const char *thd_priv_user(MYSQL_THD thd, size_t *length)
   have only one table open at any given time.
 */
 TABLE *open_purge_table(THD *thd, const char *db, size_t dblen,
-                        const char *tb, size_t tblen)
+                        const char *tb, size_t tblen,
+                        MDL_ticket *mdl_ticket) noexcept
 {
   DBUG_ENTER("open_purge_table");
-  DBUG_ASSERT(thd->open_tables == NULL);
   DBUG_ASSERT(thd->locked_tables_mode < LTM_PRELOCKED);
 
   /* Purge already hold the MDL for the table */
@@ -5164,23 +5220,20 @@ TABLE *open_purge_table(THD *thd, const char *db, size_t dblen,
 
   tl->init_one_table(&db_name, &table_name, 0, TL_READ);
   tl->i_s_requested_object= OPEN_TABLE_ONLY;
+  tl->mdl_request.ticket= mdl_ticket;
 
   bool error= open_table(thd, tl, &ot_ctx);
 
-  /* we don't recover here */
-  DBUG_ASSERT(!error || !ot_ctx.can_recover_from_failed_open());
-
-  if (unlikely(error))
-    close_thread_tables(thd);
+  /* FLUSH TABLES is executed concurrently - the TABLE_SHARE is marked
+  as flushed and open_table() requests OT_REOPEN_TABLES backoff.
+  So removed the assert */
 
   DBUG_RETURN(error ? NULL : tl->table);
 }
 
-TABLE *get_purge_table(THD *thd)
+MDL_ticket *get_mdl_ticket(TABLE *table)
 {
-  /* see above, at most one table can be opened */
-  DBUG_ASSERT(thd->open_tables == NULL || thd->open_tables->next == NULL);
-  return thd->open_tables;
+  return table->mdl_ticket;
 }
 
 /** Find an open table in the list of prelocked tabled
@@ -5236,7 +5289,7 @@ void destroy_thd(MYSQL_THD thd)
 */
 MYSQL_THD create_background_thd()
 {
-  auto save_thd = current_thd;
+  THD *save_thd= current_thd;
   set_current_thd(nullptr);
 
   auto save_mysysvar= my_thread_var;
@@ -5330,7 +5383,7 @@ void destroy_background_thd(MYSQL_THD thd)
      would kill it, if we're not careful.
   */
 #ifdef HAVE_PSI_THREAD_INTERFACE
-  auto save_psi_thread= PSI_CALL_get_thread();
+  PSI_thread *save_psi_thread= PSI_CALL_get_thread();
 #endif
   PSI_CALL_set_thread(0);
   set_mysys_var(thd_mysys_var);
@@ -5342,10 +5395,13 @@ void destroy_background_thd(MYSQL_THD thd)
 
 void reset_thd(MYSQL_THD thd)
 {
+  const char *proc_info= thd->proc_info;
+  thd->proc_info="reset";
   close_thread_tables(thd);
   thd->release_transactional_locks();
   thd->free_items();
   free_root(thd->mem_root, MYF(MY_KEEP_PREALLOC));
+  thd->proc_info= proc_info;
 }
 
 /**
@@ -5406,16 +5462,6 @@ extern "C" void thd_decrement_pending_ops(void *thd_)
   }
 }
 
-
-unsigned long long thd_get_query_id(const MYSQL_THD thd)
-{
-  return((unsigned long long)thd->query_id);
-}
-
-void thd_clear_error(MYSQL_THD thd)
-{
-  thd->clear_error();
-}
 
 extern "C" const struct charset_info_st *thd_charset(MYSQL_THD thd)
 {
@@ -5807,12 +5853,6 @@ extern "C" int thd_binlog_format(const MYSQL_THD thd)
   return BINLOG_FORMAT_UNSPEC;
 }
 
-extern "C" void thd_mark_transaction_to_rollback(MYSQL_THD thd, bool all)
-{
-  DBUG_ASSERT(thd);
-  thd->mark_transaction_to_rollback(all);
-}
-
 extern "C" bool thd_binlog_filter_ok(const MYSQL_THD thd)
 {
   return binlog_filter->db_ok(thd->db.str);
@@ -6037,7 +6077,8 @@ void THD::reset_sub_statement_state(Sub_statement_state *backup,
   if (rpl_master_erroneous_autoinc(this))
   {
     DBUG_ASSERT(backup->auto_inc_intervals_forced.nb_elements() == 0);
-    auto_inc_intervals_forced.swap(&backup->auto_inc_intervals_forced);
+    backup->auto_inc_intervals_forced.copy_shallow(&auto_inc_intervals_forced);
+    MEM_UNDEFINED(&auto_inc_intervals_forced, sizeof auto_inc_intervals_forced);
   }
 #endif
   
@@ -6086,7 +6127,7 @@ void THD::restore_sub_statement_state(Sub_statement_state *backup)
    */
   if (rpl_master_erroneous_autoinc(this))
   {
-    backup->auto_inc_intervals_forced.swap(&auto_inc_intervals_forced);
+    auto_inc_intervals_forced.copy_shallow(&backup->auto_inc_intervals_forced);
     DBUG_ASSERT(backup->auto_inc_intervals_forced.nb_elements() == 0);
   }
 #endif
@@ -6529,7 +6570,7 @@ start_new_trans::start_new_trans(THD *thd)
   mdl_savepoint= thd->mdl_context.mdl_savepoint();
   memcpy(old_ha_data, thd->ha_data, sizeof(old_ha_data));
   thd->reset_n_backup_open_tables_state(&open_tables_state_backup);
-  for (auto &data : thd->ha_data)
+  for (Ha_data &data : thd->ha_data)
     data.reset();
   old_transaction= thd->transaction;
   thd->transaction= &new_transaction;
@@ -7603,6 +7644,18 @@ int THD::binlog_delete_row(TABLE* table, Event_log *bin_log,
 /**
    Remove from read_set spurious columns. The write_set has been
    handled before in table->mark_columns_needed_for_update.
+
+   Then remove any virtual columns, from both read_set and rpl_write_set.
+
+   Notes on unfortunate trickery:
+
+    - The bits for the row after-image come from rpl_write_set, which can be
+      separate from the normal table->write_set (table->def_read_set,
+      table->s->all_set), but need not be.
+
+    - The table->read_set has been saved by the caller, and will be restored
+      later, this function will point it to the table->tmp_set if any bits
+      need to change.
 */
 void binlog_prepare_row_images(TABLE *table, enum_binlog_row_image row_image)
 {
@@ -7655,6 +7708,40 @@ void binlog_prepare_row_images(TABLE *table, enum_binlog_row_image row_image)
     /* set the temporary read_set */
     table->column_bitmaps_set_no_signal(&table->tmp_set,
                                         table->write_set);
+  }
+
+  /*
+    Do not put virtual column values into the write_set, as they will be
+    re-computed anyway by the slave applier.
+  */
+  if (unlikely(table->vfield))
+  {
+#ifdef HAVE_REPLICATION
+    if (!table->s->online_alter_binlog)
+#endif
+    {
+      if (table->read_set != &table->tmp_set)
+      {
+        bitmap_copy(&table->tmp_set, table->read_set);
+        table->read_set= &table->tmp_set;
+      }
+      /*
+        rpl_write_set is used with pack_row() to define which fields should
+        be written to the binary log
+      */
+      if (table->rpl_write_set != &table->def_rpl_write_set)
+      {
+        bitmap_copy(&table->def_rpl_write_set, table->rpl_write_set);
+        table->rpl_write_set= &table->def_rpl_write_set;
+      }
+      Field **end_vf= table->vfield + table->s->virtual_fields;
+      for (Field **vf_ptr= table->vfield; vf_ptr < end_vf; ++vf_ptr)
+      {
+        Field *vf= *vf_ptr;
+        bitmap_clear_bit(table->read_set, vf->field_index);
+        bitmap_clear_bit(table->rpl_write_set, vf->field_index);
+      }
+    }
   }
 
   DBUG_PRINT_BITSET("debug", "table->read_set (after preparing): %s",
@@ -7711,7 +7798,7 @@ bool THD::binlog_for_noop_dml(bool transactional_table)
 }
 
 
-#if defined(DBUG_TRACE) && !defined(_lint)
+#if defined(DBUG_TRACE)
 static const char *
 show_query_type(THD::enum_binlog_query_type qtype)
 {
@@ -7725,7 +7812,7 @@ show_query_type(THD::enum_binlog_query_type qtype)
     DBUG_ASSERT(0 <= qtype && qtype < THD::QUERY_TYPE_COUNT);
   }
   static char buf[64];
-  sprintf(buf, "UNKNOWN#%d", qtype);
+  snprintf(buf, sizeof(buf), "UNKNOWN#%d", qtype);
   return buf;
 }
 #endif
@@ -7770,11 +7857,11 @@ static void reset_binlog_unsafe_suppression(ulonglong now)
   Auxiliary function to print warning in the error log.
 */
 static void print_unsafe_warning_to_log(THD *thd, int unsafe_type, char* buf,
-                                        char* query)
+                                        size_t buf_size, char* query)
 {
   DBUG_ENTER("print_unsafe_warning_in_log");
-  sprintf(buf, ER_THD(thd, ER_BINLOG_UNSAFE_STATEMENT),
-          ER_THD(thd, LEX::binlog_stmt_unsafe_errcode[unsafe_type]));
+  snprintf(buf, buf_size, ER_THD(thd, ER_BINLOG_UNSAFE_STATEMENT),
+           ER_THD(thd, LEX::binlog_stmt_unsafe_errcode[unsafe_type]));
   sql_print_warning(ER_DEFAULT(ER_MESSAGE_AND_STATEMENT), buf, query);
   DBUG_VOID_RETURN;
 }
@@ -7916,7 +8003,8 @@ void THD::issue_unsafe_warnings()
                           ER_THD(this, LEX::binlog_stmt_unsafe_errcode[unsafe_type]));
       if (global_system_variables.log_warnings > 0 &&
           !protect_against_unsafe_warning_flood(unsafe_type))
-        print_unsafe_warning_to_log(this, unsafe_type, buf, query());
+        print_unsafe_warning_to_log(this, unsafe_type, buf,
+                                    sizeof(buf), query());
     }
   }
   DBUG_VOID_RETURN;
@@ -8087,7 +8175,7 @@ int THD::binlog_query(THD::enum_binlog_query_type qtype, char const *query_arg,
 
   The filter is in decide_logging_format() to mark queries to not be stored
   in the binary log, for example by a shared distributed engine like S3.
-  This function resets the filter to ensure the the query is logged if
+  This function resets the filter to ensure the query is logged if
   the binlog is active.
 
   Note that 'direct' is set to false, which means that the query will
@@ -8367,6 +8455,10 @@ wait_for_commit::wait_for_prior_commit2(THD *thd, bool allow_kill)
     wakeup_error= ER_QUERY_INTERRUPTED;
   my_message(wakeup_error, ER_THD(thd, wakeup_error), MYF(0));
   thd->EXIT_COND(&old_stage);
+#ifdef WITH_WSREP
+  if (WSREP(thd))
+    wsrep_report_query_interrupted(thd, __FILE__, __LINE__);
+#endif /* WITH_WSREP */
   /*
     Must do the DEBUG_SYNC() _after_ exit_cond(), as DEBUG_SYNC is not safe to
     use within enter_cond/exit_cond.
@@ -8383,6 +8475,24 @@ end:
     thd->mdl_context.acquire_lock(thd->backup_commit_lock,
                                   thd->variables.lock_wait_timeout);
   return wakeup_error;
+}
+
+
+void
+wait_for_commit::prior_commit_error(THD *thd)
+{
+  /*
+    Only raise a "prior commit failed" error if we didn't already raise
+    an error.
+
+    The ER_PRIOR_COMMIT_FAILED is just an internal mechanism to ensure that a
+    transaction does not commit successfully if a prior commit failed, so that
+    the parallel replication worker threads stop in an orderly fashion when
+    one of them get an error. Thus, if another worker already got another real
+    error, overriding it with ER_PRIOR_COMMIT_FAILED is not useful.
+  */
+  if (!thd->get_stmt_da()->is_set())
+    my_error(ER_PRIOR_COMMIT_FAILED, MYF(0));
 }
 
 
@@ -8511,16 +8621,19 @@ void mariadb_sleep_for_space(unsigned int seconds)
 {
   THD *thd= current_thd;
   PSI_stage_info old_stage;
+  struct timespec abstime;
   if (!thd)
   {
     sleep(seconds);
     return;
   }
- mysql_mutex_lock(&thd->LOCK_wakeup_ready);
+  set_timespec(abstime, seconds);
+  mysql_mutex_lock(&thd->LOCK_wakeup_ready);
   thd->ENTER_COND(&thd->COND_wakeup_ready, &thd->LOCK_wakeup_ready,
                   &stage_waiting_for_disk_space, &old_stage);
   if (!thd->killed)
-    mysql_cond_wait(&thd->COND_wakeup_ready, &thd->LOCK_wakeup_ready);
+    mysql_cond_timedwait(&thd->COND_wakeup_ready, &thd->LOCK_wakeup_ready,
+                         &abstime);
   thd->EXIT_COND(&old_stage);
   return;
 }
@@ -8862,6 +8975,12 @@ void Charset_loader_server::raise_not_applicable_error(const char *cs,
                                                        const char *cl) const
 {
   my_error(ER_COLLATION_CHARSET_MISMATCH, MYF(0), cl, cs);
+}
+
+
+bool THD::is_cursor_execution() const
+{
+  return dynamic_cast<Select_materialize*>(this->lex->result);
 }
 
 

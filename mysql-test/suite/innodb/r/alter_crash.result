@@ -46,7 +46,7 @@ CREATE TABLE t1 (f1 INT NOT NULL, f2 INT NOT NULL) ENGINE=innodb;
 INSERT INTO t1 VALUES (1,2),(3,4);
 SET DEBUG_DBUG='+d,innodb_alter_commit_crash_after_commit';
 ALTER TABLE t1 ADD PRIMARY KEY (f2, f1);
-ERROR HY000: Lost connection to server during query
+Got one of the listed errors
 # Restart mysqld after the crash and reconnect.
 # restart
 SELECT * FROM information_schema.innodb_sys_tables
@@ -86,7 +86,7 @@ CREATE TABLE t2 (f1 int not null, f2 int not null) ENGINE=InnoDB;
 INSERT INTO t2 VALUES (1,2),(3,4);
 SET DEBUG_DBUG='+d,innodb_alter_commit_crash_before_commit';
 ALTER TABLE t2 ADD PRIMARY KEY (f2, f1);
-ERROR HY000: Lost connection to server during query
+Got one of the listed errors
 # Startup the server after the crash
 # restart
 SELECT * FROM information_schema.innodb_sys_tables
@@ -125,7 +125,7 @@ ENGINE=InnoDB;
 INSERT INTO t1 SET a=1,c=2;
 SET DEBUG_DBUG='+d,innodb_alter_commit_crash_after_commit';
 ALTER TABLE t1 ADD INDEX (b), CHANGE c d int, ALGORITHM=INPLACE;
-ERROR HY000: Lost connection to server during query
+Got one of the listed errors
 # Restart mysqld after the crash and reconnect.
 # restart
 SELECT * FROM information_schema.innodb_sys_tables
@@ -220,4 +220,58 @@ SELECT * FROM t1;
 a	b
 1	1
 2	1
+connect ddl, localhost, root;
+SET DEBUG_SYNC = 'fil_ibd_create_logged SIGNAL stuck WAIT_FOR ever';
+ALTER TABLE t1 FORCE;
+connection default;
+SET DEBUG_SYNC = 'now WAIT_FOR stuck';
+# Kill the server
+disconnect ddl;
+# restart
+CHECK TABLE t1;
+Table	Op	Msg_type	Msg_text
+test.t1	check	status	OK
+SHOW CREATE TABLE t1;
+Table	Create Table
+t1	CREATE TABLE `t1` (
+  `a` int(11) NOT NULL,
+  `b` int(11) DEFAULT NULL,
+  PRIMARY KEY (`a`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci
+SELECT * FROM t1;
+a	b
+1	1
+2	1
 DROP TABLE t1;
+#
+#  MDEV-38079 Crash recovery fails after ALTER TABLE…PAGE_COMPRESSED=1
+#
+CREATE TABLE t1(a INT PRIMARY KEY) ENGINE=InnoDB;
+ALTER TABLE t1 PAGE_COMPRESSED=1, ALGORITHM=INSTANT;
+ERROR 0A000: ALGORITHM=INSTANT is not supported. Reason: Changing table options requires the table to be rebuilt. Try ALGORITHM=INPLACE
+DROP TABLE t1;
+#
+#  MDEV-38928  Assertion undo_no <= 1 in reset_and_truncate_undo
+#  during ALTER IGNORE on temporary table
+#
+CREATE TEMPORARY TABLE t1 (f1 INT) ENGINE=INNODB;
+INSERT INTO t1 (f1) VALUES (0),(0);
+ALTER IGNORE TABLE t1 FORCE;
+DROP TABLE t1;
+#
+#  MDEV-38951 Assertion `0' upon ALTER IGNORE handling duplicate keys
+#
+CREATE TABLE t1(f1 INT)ENGINE=InnoDB;
+INSERT INTO t1 VALUES(1), (1);
+ALTER IGNORE TABLE t1 ADD UNIQUE(f1);
+CHECK TABLE t1 EXTENDED;
+Table	Op	Msg_type	Msg_text
+test.t1	check	status	OK
+DROP TABLE t1;
+#
+# MDEV-38993 Assertion `trx->undo_no == 1' fails upon ALTER IGNORE
+#
+CREATE TABLE t (a INT) ENGINE=InnoDB;
+INSERT INTO t VALUES (1),(2),(1),(2);
+ALTER IGNORE TABLE t ADD UNIQUE(a);
+DROP TABLE t;

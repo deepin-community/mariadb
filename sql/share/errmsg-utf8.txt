@@ -364,7 +364,7 @@ ER_CANT_GET_WD
         slo "Nemôžem zistiť pracovný adresár (chybový kód: %iE)"
         spa "No puedo obtener directorio de trabajo (Error: %iE)"
         sw "Haiwezi kupata saraka ya kufanya kazi (kosa: %iE)"
-        swe "Kan inte inte läsa aktivt bibliotek. (Felkod: %iE)"
+        swe "Kan inte läsa aktivt bibliotek. (Felkod: %iE)"
         ukr "Не можу визначити робочу теку (помилка: %iE)"
 ER_CANT_LOCK  
         chi "无法锁定文件（错误号码：%iE）"
@@ -507,33 +507,33 @@ ER_CANT_SET_WD
         swe "Kan inte byta till '%-.192s' (Felkod: %iE)"
         ukr "Не можу перейти у теку '%-.192s' (помилка: %iE)"
 ER_CHECKREAD  
-        chi "这个表自上次读后数据有变化'%-.192s'"
+        chi "这个表自上次读后数据有变化'%-.192s';尝试重新启动事务"
         cze "Záznam byl změněn od posledního čtení v tabulce '%-.192s'"
-        dan "Posten er ændret siden sidste læsning '%-.192s'"
-        eng "Record has changed since last read in table '%-.192s'"
-        est "Kirje tabelis '%-.192s' on muutunud viimasest lugemisest saadik"
-        fre "Enregistrement modifié depuis sa dernière lecture dans la table '%-.192s'"
-        ger "Datensatz hat sich seit dem letzten Zugriff auf Tabelle '%-.192s' geändert"
-        geo "ცხრილში '%-.192s' ჩანაწერი შეიცვალა ბოლო წაკითხვის შემდეგ"
+        dan "Posten er ændret siden sidste læsning '%-.192s'; Prøv at genstarte transaktionen"
+        eng "Record has changed since last read in table '%-.192s'; try restarting transaction"
+        est "Kirje tabelis '%-.192s' on muutunud viimasest lugemisest saadik; alusta transaktsiooni otsast"
+        fre "Enregistrement modifié depuis sa dernière lecture dans la table '%-.192s' : essayez de redémarrer la transaction"
+        ger "Datensatz hat sich seit dem letzten Zugriff auf Tabelle '%-.192s' geändert. Versuchen Sie, die Transaktion neu zu starten"
+        geo "ცხრილში '%-.192s' ჩანაწერი შეიცვალა ბოლო წაკითხვის შემდეგ. სცადეთ, ტრანზაქცია თავიდან გაუშვათ"
         greek "Η εγγραφή έχει αλλάξει από την τελευταία φορά που ανασύρθηκε από τον πίνακα '%-.192s'"
         hindi "रिकॉर्ड टेबल '%-.192s' पिछली बार पढ़े जाने के बाद से बदल गया है"
         hun "A(z) '%-.192s' tablaban talalhato rekord megvaltozott az utolso olvasas ota"
-        ita "Il record e` cambiato dall'ultima lettura della tabella '%-.192s'"
-        jpn "表 '%-.192s' の最後の読み込み時点から、レコードが変化しました。"
+        ita "Il record e` cambiato dall'ultima lettura della tabella '%-.192s'; Provare a far ripartire la transazione"
+        jpn "表 '%-.192s' の最後の読み込み時点から、レコードが変化しました。トランザクションを再試行してください。"
         kor "테이블 '%-.192s'에서 마지막으로 읽은 후 Record가 변경되었습니다."
-        nla "Record is veranderd sinds de laatste lees activiteit in de tabel '%-.192s'"
+        nla "Record is veranderd sinds de laatste lees activiteit in de tabel '%-.192s'; Probeer herstart van de transactie"
         nor "Posten har blitt endret siden den ble lest '%-.192s'"
-        norwegian-ny "Posten har vorte endra sidan den sist vart lesen '%-.192s'"
+        norwegian-ny "Posten har vorte endra sidan den sist vart lesen '%-.192s'; Prøv å starte transaksjonen på nytt"
         pol "Rekord został zmieniony od ostaniego odczytania z tabeli '%-.192s'"
-        por "Registro alterado desde a última leitura da tabela '%-.192s'"
+        por "Registro alterado desde a última leitura da tabela '%-.192s'. Tente reiniciar a transação"
         rum "Cimpul a fost schimbat de la ultima citire a tabelei '%-.192s'"
-        rus "Запись изменилась с момента последней выборки в таблице '%-.192s'"
-        serbian "Slog je promenjen od zadnjeg čitanja tabele '%-.192s'"
+        rus "Запись изменилась с момента последней выборки в таблице '%-.192s'; Попробуйте перезапустить транзакцию"
+        serbian "Slog je promenjen od zadnjeg čitanja tabele '%-.192s'; Probajte da restartujete transakciju"
         slo "Záznam bol zmenený od posledného čítania v tabuľke '%-.192s'"
-        spa "El registro ha cambiado desde la ultima lectura de la tabla '%-.192s'"
-        sw "Rekodi imebadilika tangu kusomeka mara ya mwisho kwenye jedwali '%-.192s'"
-        swe "Posten har förändrats sedan den lästes i register '%-.192s'"
-        ukr "Запис було змінено з часу останнього читання з таблиці '%-.192s'"
+        spa "El registro ha cambiado desde la ultima lectura de la tabla '%-.192s'; intente volver a comenzar la transacción"
+        swe "Posten har förändrats sedan den lästes i register '%-.192s'. Försök att starta om transaktionen"
+        sw "Rekodi imebadilika tangu kusomeka mara ya mwisho kwenye jedwali '%-.192s'; jaribu kuanzisha upya muamala"
+        ukr "Запис було змінено з часу останнього читання з таблиці '%-.192s'; спробуйте перезапустити транзакцію."
 ER_DISK_FULL
         chi "磁盘已满(%s);等待释放一些空间...（错误号码：%iE）"
         cze "Disk je plný (%s), čekám na uvolnění nějakého místa ... (chybový kód: %iE)"
@@ -2379,7 +2379,7 @@ ER_WRONG_SUB_KEY
         ita "Sotto-parte della chiave errata. La parte di chiave utilizzata non e` una stringa o la lunghezza e` maggiore della parte di chiave"
         jpn "キーのプレフィックスが不正です。キーが文字列ではないか、プレフィックス長がキーよりも長いか、ストレージエンジンが一意索引のプレフィックス指定をサポートしていません。"
         kor "부정확한 서버 파트 키. 사용된 키 파트가 스트링이 아니거나 키 파트의 길이가 너무 깁니다."
-        nla "Foutief sub-gedeelte van de zoeksleutel. De gebruikte zoeksleutel is geen onderdeel van een string of of de gebruikte lengte is langer dan de zoeksleutel"
+        nla "Foutief sub-gedeelte van de zoeksleutel. De gebruikte zoeksleutel is geen onderdeel van een string of de gebruikte lengte is langer dan de zoeksleutel"
         nor "Feil delnøkkel. Den brukte delnøkkelen er ikke en streng eller den oppgitte lengde er lengre enn nøkkel lengden"
         norwegian-ny "Feil delnykkel. Den brukte delnykkelen er ikkje ein streng eller den oppgitte lengda er lengre enn nykkellengden"
         pol "Błędna podczę?ć klucza. Użyta czę?ć klucza nie jest łańcuchem lub użyta długo?ć  jest większa niż czę?ć klucza"
@@ -4737,7 +4737,7 @@ ER_FT_MATCHING_KEY_NOT_FOUND
         eng "Can't find FULLTEXT index matching the column list"
         est "Ei suutnud leida FULLTEXT indeksit, mis kattuks kasutatud tulpadega"
         fre "Impossible de trouver un index FULLTEXT correspondant à cette liste de colonnes"
-        ger "Kann keinen FULLTEXT-Index finden, der der Feldliste entspricht"
+        ger "Kann keinen FULLTEXT-Index finden, der Feldliste entspricht"
         geo "სვეტების სიის შესაბამისი FULLTEXT ინდექსი ვერ ვიპოვე"
         ita "Impossibile trovare un indice FULLTEXT che corrisponda all'elenco delle colonne"
         jpn "列リストに対応する全文索引(FULLTEXT)が見つかりません。"
@@ -8445,11 +8445,11 @@ WARN_NO_MASTER_INFO
         spa "No existe conexión maestra '%.*s'"
         sw "Hakuna muunganisho mkuu '%.*s'"
 WARN_OPTION_IGNORED
-        eng "<%-.64s> option ignored"
-        ger "Option <%-.64s> ignoriert"
-        geo "პარამეტრი <%-.64s> იგნორირებულია"
-        spa "Opción <%-.64s> ignorada"
-        sw "<%-.64s> chaguo limepuuzwa"
+        eng "%s option ignored"
+        ger "Option %s ignoriert"
+        geo "პარამეტრი %s იგნორირებულია"
+        spa "Opción %s ignorada"
+        sw "%s chaguo limepuuzwa"
 ER_PLUGIN_DELETE_BUILTIN
         chi "内置插件无法删除"
         eng "Built-in plugins cannot be deleted"
@@ -10594,10 +10594,10 @@ ER_WARN_AGGFUNC_DEPENDENCE
         sw "Jumla ya kukokotoa '%-.192s)' ya SELECT #%d ni ya SELECT #%d"
         ukr "Агрегатна функція '%-.192s)' з SELECTу #%d належить до SELECTу #%d"
 WARN_INNODB_PARTITION_OPTION_IGNORED
-        chi "<%-.64s> innodb分区忽略的选项"
-        eng "<%-.64s> option ignored for InnoDB partition"
-        spa "<%-.64s> opción ignorada para partición InnoDB"
-        sw "<%-.64s> chaguo limepuuzwa kwa kizigeu cha InnoDB"
+        chi "%s innodb分区忽略的选项"
+        eng "%s option ignored for InnoDB partition"
+        spa "%s opción ignorada para partición InnoDB"
+        sw " %s chaguo limepuuzwa kwa kizigeu cha InnoDB"
 
 #
 # Internal errors, not used
@@ -12266,8 +12266,6 @@ ER_JSON_SCHEMA_KEYWORD_UNSUPPORTED
         sw "%s neno kuu halitumiki"
 ER_JSON_NO_VARIABLE_SCHEMA
         eng "Variable schema is not supported."
-ER_PSEUDO_THREAD_ID_OVERWRITE
-        eng "Pseudo thread id should not be modified by the client as it will be overwritten"
 ER_SEQUENCE_TABLE_HAS_WRONG_NUMBER_OF_COLUMNS
         eng "Wrong number of columns"
 ER_SEQUENCE_TABLE_CANNOT_HAVE_ANY_KEYS
@@ -12277,7 +12275,7 @@ ER_SEQUENCE_TABLE_CANNOT_HAVE_ANY_CONSTRAINTS
 ER_SEQUENCE_TABLE_ORDER_BY
         eng "ORDER BY"
 ER_VARIABLE_IGNORED
-        eng "The variable '%s' is ignored. It only exists for compatibility with old installations and will be removed in a future release"
+        eng "The setting '%s' is ignored. It only exists for compatibility with old installations and will be removed in a future release"
 ER_INCORRECT_COLUMN_NAME_COUNT
         eng "Incorrect column name count for derived table"
         chi "派生表的列名计数不正确"
@@ -12290,6 +12288,8 @@ ER_VECTOR_BINARY_FORMAT_INVALID
         eng "Invalid binary vector format. Must use IEEE standard float representation in little-endian format. Use VEC_FromText() to generate it."
 ER_VECTOR_FORMAT_INVALID
         eng "Invalid vector format at offset: %d for '%-.100s'. Must be a valid JSON array of numbers."
+ER_PSEUDO_THREAD_ID_OVERWRITE
+        eng "Pseudo thread id should not be modified by the client as it will be overwritten"
 ER_VEC_DISTANCE_TYPE
         eng "Cannot determine distance type for VEC_DISTANCE, index is not found"
 WARN_INDEX_HINTS_IGNORED

@@ -24,6 +24,7 @@ replace_result InnoDB MyISAM;
 show create table t1;
 show keys from t1;
 set mhnsw_default_m=default;
+set rand_seed1=1, rand_seed2=2;
 
 query_vertical select * from information_schema.statistics where table_name='t1';
 # print unpack("H*",pack("f*",map{rand}1..5))
@@ -440,3 +441,21 @@ insert into t values (0x31313131); # Optional, fails either way
 alter table t drop index v, add vector(v) distance=cosine;
 show create table t;
 drop table t;
+
+--echo #
+--echo # MDEV-35821 - vector index sizes are not in INDEX_LENGTH
+--echo #
+create table t1 (id int primary key, v vector(1) not null, vector index (v));
+insert into t1 values (1, vec_fromtext('[1]'));
+
+select index_length > 0 as has_index_length
+from information_schema.tables
+where table_schema = database() and table_name = 't1';
+
+flush tables;
+
+select index_length > 0 as has_index_length
+from information_schema.tables
+where table_schema = database() and table_name = 't1';
+
+drop table t1;

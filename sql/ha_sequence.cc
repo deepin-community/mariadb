@@ -251,6 +251,12 @@ int ha_sequence::write_row(const uchar *buf)
       - Check that the new row is an accurate SEQUENCE object
     */
     /* mark a full binlog image insert to force non-parallel slave */
+#ifdef WITH_WSREP
+    if (WSREP_ON && WSREP(thd) && wsrep_thd_is_applying(thd))
+    {
+      WSREP_DEBUG("skipped to mark trx as DDL due to sequence table insert");
+    } else
+#endif /* WITH_WSREP */
     thd->transaction->stmt.mark_trans_did_ddl();
     if (table->s->tmp_table == NO_TMP_TABLE &&
         thd->mdl_context.upgrade_shared_lock(table->mdl_ticket,
@@ -273,14 +279,6 @@ int ha_sequence::write_row(const uchar *buf)
 #ifdef WITH_WSREP
   if (WSREP_ON && WSREP(thd) && wsrep_thd_is_local(thd))
   {
-    if (sequence_locked &&
-        (wsrep_thd_is_SR(thd) || wsrep_streaming_enabled(thd)))
-    {
-      my_error(ER_NOT_SUPPORTED_YET, MYF(0),
-               "SEQUENCEs with streaming replication in Galera cluster");
-      DBUG_RETURN(HA_ERR_UNSUPPORTED);
-    }
-
     /*
        We need to start Galera transaction for select NEXT VALUE FOR
        sequence if it is not yet started. Note that ALTER is handled
@@ -352,6 +350,12 @@ bool ha_sequence::check_if_incompatible_data(HA_CREATE_INFO *create_info,
   return(COMPATIBLE_DATA_YES);
 }
 
+enum_alter_inplace_result
+ha_sequence::check_if_supported_inplace_alter(TABLE *altered_table,
+                                              Alter_inplace_info *ai)
+{
+  return file->check_if_supported_inplace_alter(altered_table, ai);
+}
 
 int ha_sequence::external_lock(THD *thd, int lock_type)
 {

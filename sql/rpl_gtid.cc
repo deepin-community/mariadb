@@ -29,6 +29,7 @@
 #include "rpl_rli.h"
 #include "slave.h"
 #include "log_event.h"
+#include "transaction.h"
 
 const LEX_CSTRING rpl_gtid_slave_state_table_name=
   { STRING_WITH_LEN("gtid_slave_pos") };
@@ -457,7 +458,7 @@ rpl_slave_state::truncate_state_table(THD *thd)
     {
       ha_commit_trans(thd, FALSE);
       close_thread_tables(thd);
-      ha_commit_trans(thd, TRUE);
+      trans_commit(thd);
     }
     thd->release_transactional_locks();
   }
@@ -939,8 +940,15 @@ rpl_slave_state::gtid_delete_pending(THD *thd,
     table->rpl_write_set= table->write_set;
 
     /* Now delete any already committed GTIDs. */
-    bitmap_set_bit(table->read_set, table->field[0]->field_index);
-    bitmap_set_bit(table->read_set, table->field[1]->field_index);
+#ifdef HAVE_REPLICATION
+    if (unlikely(table->s->online_alter_binlog))
+      bitmap_set_all(table->read_set);
+    else
+#endif
+    {
+      bitmap_set_bit(table->read_set, table->field[0]->field_index);
+      bitmap_set_bit(table->read_set, table->field[1]->field_index);
+    }
 
     if (!direct_pos)
     {
@@ -2307,7 +2315,7 @@ end:
 const char*
 rpl_binlog_state::drop_domain(DYNAMIC_ARRAY *ids,
                               Gtid_list_log_event *glev,
-                              char* errbuf)
+                              char* errbuf, size_t errbuf_size)
 {
   DYNAMIC_ARRAY domain_unique; // sequece (unsorted) of unique element*:s
   rpl_binlog_state::element* domain_unique_buffer[16];
@@ -2343,21 +2351,21 @@ rpl_binlog_state::drop_domain(DYNAMIC_ARRAY *ids,
     rpl_gtid* rb_state_gtid= find_nolock(glev->list[l].domain_id,
                                          glev->list[l].server_id);
     if (!rb_state_gtid)
-      sprintf(errbuf,
-              "missing gtids from the '%u-%u' domain-server pair which is "
-              "referred to in the gtid list describing an earlier state. Ignore "
-              "if the domain ('%u') was already explicitly deleted",
-              glev->list[l].domain_id, glev->list[l].server_id,
-              glev->list[l].domain_id);
+      snprintf(errbuf, errbuf_size,
+               "missing gtids from the '%u-%u' domain-server pair which is "
+               "referred to in the gtid list describing an earlier state. Ignore "
+               "if the domain ('%u') was already explicitly deleted",
+               glev->list[l].domain_id, glev->list[l].server_id,
+               glev->list[l].domain_id);
     else if (rb_state_gtid->seq_no < glev->list[l].seq_no)
-      sprintf(errbuf,
-              "having a gtid '%u-%u-%llu' which is less than "
-              "the '%u-%u-%llu' of the gtid list describing an earlier state. "
-              "The state may have been affected by manually injecting "
-              "a lower sequence number gtid or via replication",
-              rb_state_gtid->domain_id, rb_state_gtid->server_id,
-              rb_state_gtid->seq_no, glev->list[l].domain_id,
-              glev->list[l].server_id, glev->list[l].seq_no);
+      snprintf(errbuf, errbuf_size,
+               "having a gtid '%u-%u-%llu' which is less than "
+               "the '%u-%u-%llu' of the gtid list describing an earlier state. "
+               "The state may have been affected by manually injecting "
+               "a lower sequence number gtid or via replication",
+               rb_state_gtid->domain_id, rb_state_gtid->server_id,
+               rb_state_gtid->seq_no, glev->list[l].domain_id,
+               glev->list[l].server_id, glev->list[l].seq_no);
     if (strlen(errbuf)) // use strlen() as cheap flag
       push_warning_printf(current_thd, Sql_condition::WARN_LEVEL_WARN,
                           ER_BINLOG_CANT_DELETE_GTID_DOMAIN,
@@ -2404,16 +2412,17 @@ rpl_binlog_state::drop_domain(DYNAMIC_ARRAY *ids,
 
     if (!all_found)
     {
-      sprintf(errbuf, "binlog files may contain gtids from the domain ('%u') "
-              "being deleted. Make sure to first purge those files",
-              *ptr_domain_id);
+      snprintf(errbuf, errbuf_size,
+               "binlog files may contain gtids from the domain ('%u') "
+               "being deleted. Make sure to first purge those files",
+               *ptr_domain_id);
       errmsg= errbuf;
       goto end;
     }
     // compose a sequence of unique pointers to domain object
     for (k= 0; k < domain_unique.elements; k++)
     {
-      if ((rpl_binlog_state::element*) dynamic_array_ptr(&domain_unique, k)
+      if (*(rpl_binlog_state::element**) dynamic_array_ptr(&domain_unique, k)
           == elem)
         break; // domain_id's elem has been already in
     }
@@ -3432,6 +3441,7 @@ struct gtid_report_ctx
   my_bool contains_err;
 };
 
+/** Iteration block for Binlog_gtid_state_validator::report() */
 static my_bool report_audit_findings(void *entry, void *report_ctx_arg)
 {
   struct Binlog_gtid_state_validator::audit_elem *audit_el=
@@ -3570,7 +3580,7 @@ my_bool Window_gtid_event_filter::exclude(rpl_gtid *gtid)
       bounds of this window.
     */
 
-    if (!m_has_start && is_gtid_at_or_before(&m_stop, gtid))
+    if (!m_has_start && m_has_stop && is_gtid_at_or_before(&m_stop, gtid))
     {
       /*
         Start GTID was not provided, so we want to include everything from here
@@ -3578,6 +3588,12 @@ my_bool Window_gtid_event_filter::exclude(rpl_gtid *gtid)
       */
       m_is_active= TRUE;
       should_exclude= FALSE;
+      if (gtid->seq_no == m_stop.seq_no)
+      {
+        m_has_passed= TRUE;
+        DBUG_PRINT("gtid-event-filter",
+                   ("Window: End %d-%d-%llu", PARAM_GTID(m_stop)));
+      }
     }
     else if ((m_has_start && is_gtid_at_or_after(&m_start, gtid)) &&
              (!m_has_stop || is_gtid_at_or_before(&m_stop, gtid)))
@@ -3585,8 +3601,7 @@ my_bool Window_gtid_event_filter::exclude(rpl_gtid *gtid)
       m_is_active= TRUE;
 
       DBUG_PRINT("gtid-event-filter",
-                 ("Window: Begin (%d-%d-%llu, %d-%d-%llu]",
-                  PARAM_GTID(m_start), PARAM_GTID(m_stop)));
+                 ("Window: Begin %d-%d-%llu", PARAM_GTID(m_start)));
 
       /*
         As the start of the range is exclusive, if this gtid is the start of
@@ -3601,8 +3616,7 @@ my_bool Window_gtid_event_filter::exclude(rpl_gtid *gtid)
       {
         m_has_passed= TRUE;
         DBUG_PRINT("gtid-event-filter",
-                   ("Window: End (%d-%d-%llu, %d-%d-%llu]",
-                    PARAM_GTID(m_start), PARAM_GTID(m_stop)));
+                   ("Window: End %d-%d-%llu", PARAM_GTID(m_stop)));
       }
     }
   } /* if (!m_is_active && !m_has_passed) */
@@ -3640,6 +3654,17 @@ my_bool Window_gtid_event_filter::exclude(rpl_gtid *gtid)
 my_bool Window_gtid_event_filter::has_finished()
 {
   return m_has_stop ? m_has_passed : FALSE;
+}
+
+bool Window_gtid_event_filter::verify_final_state()
+{
+  bool is_not_final= m_has_stop && !m_has_passed;
+  if (is_not_final)
+    Binlog_gtid_state_validator::warn(stderr,
+      "Did not reach stop position %u-%u-%llu before end of input",
+      PARAM_GTID(m_stop)
+    );
+  return is_not_final;
 }
 
 void free_u32_gtid_filter_element(void *p)
@@ -3722,6 +3747,30 @@ my_bool Id_delegating_gtid_event_filter<T>::has_finished()
   */
   return m_num_stateful_filters &&
          m_num_completed_filters == m_num_stateful_filters;
+}
+
+/**
+  Iteration block for Id_delegating_gtid_event_filter::verify_final_state()
+*/
+static my_bool
+verify_subfilter_final_state(void *entry, void *is_any_not_final)
+{
+  if (entry && static_cast<gtid_filter_element<decltype(rpl_gtid::domain_id)> *
+                           >(entry)->filter->verify_final_state())
+    *static_cast<bool *>(is_any_not_final)= true;
+  return false; // do not terminate early
+}
+
+template <typename T>
+bool Id_delegating_gtid_event_filter<T>::verify_final_state()
+{
+  if (has_finished()) // fast happy path
+    return false;
+  // If a user-defined filters is not deactivated, it may not be complete.
+  bool is_any_not_final= false;
+  my_hash_iterate(&m_filters_by_id_hash,
+    verify_subfilter_final_state, &is_any_not_final);
+  return is_any_not_final;
 }
 
 template <typename T>
@@ -4183,4 +4232,19 @@ my_bool Intersecting_gtid_event_filter::has_finished()
       return TRUE;
   }
   return FALSE;
+}
+
+bool Intersecting_gtid_event_filter::verify_final_state()
+{
+  bool is_any_not_final= false;
+  Gtid_event_filter *subfilter;
+  for (size_t i= 0; i < m_filters.elements; ++i)
+  {
+    subfilter=
+      *reinterpret_cast<Gtid_event_filter **>(dynamic_array_ptr(&m_filters, i));
+    DBUG_ASSERT(subfilter);
+    if (subfilter->verify_final_state())
+      is_any_not_final= true;
+  }
+  return is_any_not_final;
 }

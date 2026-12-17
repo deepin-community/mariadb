@@ -723,13 +723,7 @@ size_t my_vsnprintf_ex(CHARSET_INFO *cs, char *to, size_t n,
     case 'g':
     {
       double d;
-#if __has_feature(memory_sanitizer)         /* QQ: MSAN has double trouble? */
-      __msan_check_mem_is_initialized(ap, sizeof(double));
-#endif
       d= va_arg(ap, double);
-#if __has_feature(memory_sanitizer)        /* QQ: MSAN has double trouble? */
-      __msan_unpoison(&d, sizeof(double));
-#endif
       to= process_dbl_arg(to, end, width, d, arg_type);
       continue;
     }
@@ -882,8 +876,13 @@ int my_fprintf(FILE *stream, const char* format, ...)
 }
 
 
-#ifdef __APPLE__
-/* Delete the ':' character added by Apple's implementation of strerror_r */
+/*
+  Normalize the unknown-error text so it is identical on all platforms.
+  BSD-derived libc (macOS, FreeBSD, ...) formats "Unknown error: <n>" with a
+  colon, glibc uses "Unknown error <n>" without one. Strip the colon when
+  present. glibc never emits it, so this is a no-op there - normalize by
+  behavior rather than by guessing the OS/libc.
+*/
 static void delete_colon_char(char *buf)
 {
   static const char *unknown_err= "Unknown error";
@@ -900,7 +899,6 @@ static void delete_colon_char(char *buf)
     }
   }
 }
-#endif
 
 
 /*
@@ -957,9 +955,7 @@ const char* my_strerror(char *buf, size_t len, int nr)
     strerror_r(nr, buf, len);
 #endif
 
-#ifdef __APPLE__
     delete_colon_char(buf);
-#endif
   }
 
   /*

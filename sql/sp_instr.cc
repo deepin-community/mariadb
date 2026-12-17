@@ -41,6 +41,42 @@ static int cmp_rqp_locations(const void *a_, const void *b_)
 }
 
 
+/**
+  Traverse the list of Item_param instances created on the fist parsing of
+  SP instruction's statement and put them back into sp_inst_lex->free list
+  for releasing them on deallocating statement's resources to avoid
+  memory leaks.
+*/
+
+void
+sp_lex_instr::put_back_item_params(THD *thd, LEX *lex,
+                                   const List<Item_param>& param_values)
+{
+  /*
+    Instance of Item_param must be ignored on re-parsing a statement
+    of failed SP instruction, therefore lex->param_list must be empty.
+    Instance of the class Item_param created on first (initial) parsing of
+    Prepared Statement is used for whole its life.
+  */
+  DBUG_ASSERT(lex->param_list.is_empty());
+
+  for (auto it= param_values.begin();
+       it != param_values.end(); ++it)
+  {
+    /*
+      Put retained instances of Item_param back into sp_lex_inst::free_list
+      to avoid leaking them. Original ordering of Item_param objects
+      are preserved since param_values contains items in reverse order.
+    */
+    Item_param *param_for_adding_to_free_list= it.operator->();
+
+    Item *prev_head= free_list;
+    free_list= param_for_adding_to_free_list;
+    param_for_adding_to_free_list->next= prev_head;
+  }
+}
+
+
 /*
   StoredRoutinesBinlogging
   This paragraph applies only to statement-based binlogging. Row-based
@@ -498,7 +534,19 @@ int sp_lex_keeper::validate_lex_and_exec_core(THD *thd, uint *nextp,
     m_first_execution= false;
 
     if (!rc)
+    {
+      /*
+       sp_lex_instr is re-parsed after the metadata change, which sets up a new
+       mem_root for reparsing. Once the sp_lex_instr is reparsed and re-executed
+       (via reset_lex_and_exec_core) it should be marked as read-only to enforce
+       sp memory root protection.
+       */
+#ifdef PROTECT_STATEMENT_MEMROOT
+      if (rerun_the_same_instr && instr->mem_root)
+        instr->mem_root->flags |= ROOT_FLAG_READ_ONLY;
+#endif
       break;
+    }
 
     /*
       Raise the error upper level in case:
@@ -609,14 +657,30 @@ void sp_lex_instr::get_query(String *sql_query) const
 }
 
 
-void sp_lex_instr::cleanup_before_parsing(enum_sp_type sp_type)
+List<Item_param>
+sp_lex_instr::cleanup_before_parsing(enum_sp_type sp_type)
 {
   Item *current= free_list;
+  List<Item_param> param_values{};
 
   while (current)
   {
     Item *next= current->next;
-    current->delete_self();
+
+    if (current->is_stored_routine_parameter())
+      /*
+        `current` points to an instance of the class Item_param.
+        Place an instance of the class Item_param into the list `param_values`
+        and skip the item in free_list (don't invoke the method delete_self()
+        on it). Since the `free_list` stores items in reverse order of creation
+        (that is the last created item is the one pointed by the `free_list`),
+        place items in the list `param_values` using push_front to save
+        original ordering of items
+      */
+      param_values.push_front((Item_param*)current);
+    else
+      current->delete_self();
+
     current= next;
   }
 
@@ -629,6 +693,8 @@ void sp_lex_instr::cleanup_before_parsing(enum_sp_type sp_type)
       dangling references.
     */
     m_cur_trigger_stmt_items.empty();
+
+  return param_values;
 }
 
 
@@ -679,11 +745,16 @@ bool sp_lex_instr::setup_table_fields_for_trigger(
   re-parsing.
 
   @param sphead  The stored program.
+  @param[out] new_memroot_allocated  true in case a new memory root for
+                                     re-parsing was created, else false meaning
+                                     that already allocated memory root is
+                                     reused
 
   @return false on success, true on error (OOM)
 */
 
-bool sp_lex_instr::setup_memroot_for_reparsing(sp_head *sphead)
+bool sp_lex_instr::setup_memroot_for_reparsing(sp_head *sphead,
+                                               bool *new_memroot_allocated)
 {
   if (!m_mem_root_for_reparsing)
   {
@@ -728,6 +799,8 @@ bool sp_lex_instr::setup_memroot_for_reparsing(sp_head *sphead)
 
     if (!m_mem_root_for_reparsing)
       return true;
+
+    *new_memroot_allocated= true;
   }
   else
   {
@@ -738,6 +811,7 @@ bool sp_lex_instr::setup_memroot_for_reparsing(sp_head *sphead)
       statement.
     */
     free_root(m_mem_root_for_reparsing, MYF(0));
+    *new_memroot_allocated= false;
   }
 
   init_sql_alloc(key_memory_sp_head_main_root, m_mem_root_for_reparsing,
@@ -779,10 +853,13 @@ LEX* sp_lex_instr::parse_expr(THD *thd, sp_head *sp, LEX *sp_instr_lex)
       m_cur_trigger_stmt_items.first->next_trig_field_list;
 
   /*
-    Clean up items owned by this SP instruction.
+    Clean up items owned by this SP instruction except instances of Item_param.
+    `sp_statement_param_values` stores instances of the class Item_param
+    associated with the SP instruction's statement before the statement
+    has been re-parsed.
   */
-  cleanup_before_parsing(sp->m_handler->type());
-
+  List<Item_param> sp_statement_param_values=
+    cleanup_before_parsing(sp->m_handler->type());
   DBUG_ASSERT(mem_root != thd->mem_root);
   /*
     Back up the current free_list pointer and reset it to nullptr.
@@ -804,7 +881,8 @@ LEX* sp_lex_instr::parse_expr(THD *thd, sp_head *sp, LEX *sp_instr_lex)
   /*
     First, set up a men_root for the statement is going to re-compile.
   */
-  if (setup_memroot_for_reparsing(sp))
+  bool mem_root_allocated;
+  if (setup_memroot_for_reparsing(sp, &mem_root_allocated))
     return nullptr;
 
   /*
@@ -820,10 +898,17 @@ LEX* sp_lex_instr::parse_expr(THD *thd, sp_head *sp, LEX *sp_instr_lex)
   if (parser_state.init(thd, sql_query.c_ptr(), sql_query.length()))
     return nullptr;
 
+  /*
+    Direct the parser to handle the '?' symbol in special way, that is as
+    a positional parameter inside a prepared statement.
+  */
+  parser_state.m_lip.stmt_prepare_mode= true;
+
   // Create a new LEX and initialize it.
 
   LEX *lex_saved= thd->lex;
   Item **cursor_free_list= nullptr;
+  st_lex_local *lex_local= nullptr;
 
   /*
     sp_instr_lex != nullptr for cursor relating SP instructions (sp_instr_cpush,
@@ -831,7 +916,11 @@ LEX* sp_lex_instr::parse_expr(THD *thd, sp_head *sp, LEX *sp_instr_lex)
   */
   if (sp_instr_lex == nullptr)
   {
-    thd->lex= new (thd->mem_root) st_lex_local;
+    lex_local= new (thd->mem_root) st_lex_local;
+    thd->lex= lex_local;
+
+    lex_local->sp_statement_param_values= std::move(sp_statement_param_values);
+    lex_local->param_values_it= lex_local->sp_statement_param_values.begin();
     lex_start(thd);
     if (sp->m_handler->type() == SP_TYPE_TRIGGER)
     {
@@ -859,9 +948,30 @@ LEX* sp_lex_instr::parse_expr(THD *thd, sp_head *sp, LEX *sp_instr_lex)
       data member. So, for the sp_instr_cpush instruction by the time we reach
       this block cursor_lex->free_list is already empty.
     */
-    cleanup_items(cursor_lex->free_list);
+    if (mem_root_allocated)
+      /*
+        If the new memory root for re-parsing has been just created,
+        then delete every item from the free item list of sp_lex_cursor.
+        In case the memory root for re-parsing is re-used from previous
+        re-parsing of failed instruction, don't do anything since all memory
+        allocated for items were already released on calling free_root
+        inside the method sp_lex_instr::setup_memroot_for_reparsing
+      */
+      cursor_lex->free_items();
+
+    /* Nullify free_list to don't have a dangling pointer */
+    cursor_lex->free_list= nullptr;
+
     cursor_free_list= &cursor_lex->free_list;
+    cursor_lex->mem_root= m_mem_root_for_reparsing;
     DBUG_ASSERT(thd->lex == sp_instr_lex);
+    /*
+      Adjust mem_root of the cursor's Query_arena to point the just created
+      memory root allocated for re-parsing, else we would have the pointer to
+      sp_head's memory_root that has already been marked as read_only after
+      the first successful execution of the stored routine.
+    */
+    cursor_lex->query_arena()->mem_root= m_mem_root_for_reparsing;
     lex_start(thd);
   }
 
@@ -886,7 +996,17 @@ LEX* sp_lex_instr::parse_expr(THD *thd, sp_head *sp, LEX *sp_instr_lex)
   const char *m_tmp_query_bak= sp->m_tmp_query;
   sp->m_tmp_query= sql_query.c_ptr();
 
+  /*
+    Hint the parser that re-parsing of a failed SP instruction is in progress
+    and instances of the class Item_param associated with SP instruction
+    should be handled carefully (re-used on re-parsing the instruction's
+    statement).
+    @sa param_push_or_clone
+    @sa LEX::add_placeholder
+  */
+  thd->reparsing_sp_stmt= true;
   bool parsing_failed= parse_sql(thd, &parser_state, nullptr);
+  thd->reparsing_sp_stmt= false;
 
   sp->m_tmp_query= m_tmp_query_bak;
   thd->m_digest= parent_digest;
@@ -909,11 +1029,16 @@ LEX* sp_lex_instr::parse_expr(THD *thd, sp_head *sp, LEX *sp_instr_lex)
       */
       *cursor_free_list= thd->free_list;
     else
+    {
       /*
         Assign the list of items created on re-parsing the statement to
         the current stored routine's instruction.
       */
       free_list= thd->free_list;
+
+      put_back_item_params(thd, thd->lex,
+                           lex_local->sp_statement_param_values);
+    }
 
     thd->free_list= nullptr;
   }
@@ -1985,7 +2110,7 @@ sp_instr_cfetch::execute(THD *thd, uint *nextp)
   Query_arena backup_arena;
   DBUG_ENTER("sp_instr_cfetch::execute");
 
-  res= c ? c->fetch(thd, &m_varlist, m_error_on_no_data) : -1;
+  res= c ? c->fetch(thd, &m_fetch_target_list, m_error_on_no_data) : -1;
 
   *nextp= m_ip+1;
   DBUG_RETURN(res);
@@ -1995,8 +2120,8 @@ sp_instr_cfetch::execute(THD *thd, uint *nextp)
 void
 sp_instr_cfetch::print(String *str)
 {
-  List_iterator_fast<sp_variable> li(m_varlist);
-  sp_variable *pv;
+  List_iterator_fast<sp_fetch_target> li(m_fetch_target_list);
+  sp_fetch_target *pv;
   const LEX_CSTRING *cursor_name= m_ctx->find_cursor(m_cursor);
 
   /* cfetch name@offset vars... */
@@ -2015,12 +2140,14 @@ sp_instr_cfetch::print(String *str)
   str->qs_append(m_cursor);
   while ((pv= li++))
   {
-    if (str->reserve(pv->name.length+SP_INSTR_UINT_MAXLEN+2))
+    const LEX_CSTRING *prefix= pv->rcontext_handler()->get_name_prefix();
+    if (str->reserve(pv->name.length+prefix->length+SP_INSTR_UINT_MAXLEN+2))
       return;
     str->qs_append(' ');
+    str->qs_append(prefix);
     str->qs_append(&pv->name);
     str->qs_append('@');
-    str->qs_append(pv->offset);
+    str->qs_append(pv->offset());
   }
 }
 

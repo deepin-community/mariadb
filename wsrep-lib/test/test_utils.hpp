@@ -36,12 +36,12 @@ namespace wsrep_test
     // Simple BF abort method to BF abort unordered transasctions
     void bf_abort_unordered(wsrep::client_state& cc);
 
-    // Simple BF abort method to BF abort unordered transasctions
+    // Simple BF abort method to BF abort ordered transasctions
     void bf_abort_ordered(wsrep::client_state& cc);
 
     // BF abort method to abort transactions via provider
     void bf_abort_provider(wsrep::mock_server_state& sc,
-                           const wsrep::transaction& tc,
+                           const wsrep::client_state& victim_cs,
                            wsrep::seqno bf_seqno);
 
     // BF abort in total order
