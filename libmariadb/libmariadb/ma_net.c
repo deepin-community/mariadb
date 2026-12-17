@@ -39,7 +39,11 @@
 #include <poll.h>
 #endif
 
-#define MAX_PACKET_LENGTH (256L*256L*256L-1)
+
+#ifndef NET_BUF_ALIGN
+#define NET_BUF_ALIGN 4096U
+#endif
+#define align_network_buffer(len) (((len)+NET_BUF_ALIGN-1) & ~(NET_BUF_ALIGN-1))
 
 /* net_buffer_length and max_allowed_packet are defined in mysql.h
    See bug conc-57
@@ -48,6 +52,7 @@
 
 #undef max_allowed_packet
 ulong max_allowed_packet=1024L * 1024L * 1024L;
+ulong max_allowed_auth_packet = 1024L * 1024L;
 ulong net_read_timeout=  NET_READ_TIMEOUT;
 ulong net_write_timeout= NET_WRITE_TIMEOUT;
 ulong net_buffer_length= 8192;	/* Default length. Enlarged if necessary */
@@ -73,8 +78,7 @@ ulong net_buffer_length= 8192;	/* Default length. Enlarged if necessary */
  ** can't normally do this the client should have a bigger max-buffer.
  */
 
-static int ma_net_write_buff(NET *net,const char *packet, size_t len);
-
+int ma_net_write_buff(NET *net,const char *packet, size_t len);
 
 /* Init with packet info */
 
@@ -103,7 +107,6 @@ int ma_net_init(NET *net, MARIADB_PVIO* pvio)
   if (pvio != 0)					/* If real connection */
   {
     ma_pvio_get_handle(pvio, &net->fd);
-    ma_pvio_blocking(pvio, 1, 0);
     ma_pvio_fast_send(pvio);
   }
   return 0;
@@ -128,10 +131,10 @@ static my_bool net_realloc(NET *net, size_t length)
     net->pvio->set_error(net->pvio->mysql, CR_NET_PACKET_TOO_LARGE, SQLSTATE_UNKNOWN, 0);
     return(1);
   }
-  pkt_length = (length+IO_SIZE-1) & ~(IO_SIZE-1);
+  pkt_length = align_network_buffer(length);
   /* reallocate buffer:
      size= pkt_length + NET_HEADER_SIZE + COMP_HEADER_SIZE */
-  if (!(buff=(uchar*) realloc(net->buff, 
+  if (!(buff=(uchar*) realloc(net->buff,
           pkt_length + NET_HEADER_SIZE + COMP_HEADER_SIZE)))
   {
     net->error=1;
@@ -238,15 +241,15 @@ int ma_net_write_command(NET *net, uchar command,
   }
   int3store(buff,length);
   buff[3]= (net->compress) ? 0 :(uchar) (net->pkt_nr++);
-  rc= test (ma_net_write_buff(net,(char *)buff, buff_size) || 
+  rc= test (ma_net_write_buff(net,(char *)buff, buff_size) ||
       ma_net_write_buff(net,packet,len));
   if (!rc && !disable_flush)
-    return test(ma_net_flush(net)); 
+    return test(ma_net_flush(net));
   return rc;
 }
 
 
-static int ma_net_write_buff(NET *net,const char *packet, size_t len)
+int ma_net_write_buff(NET *net,const char *packet, size_t len)
 {
   size_t left_length;
 
@@ -362,7 +365,7 @@ int ma_net_real_write(NET *net, const char *packet, size_t len)
 }
 
 /*****************************************************************************
- ** Read something from server/clinet
+ ** Read something from server/client
  *****************************************************************************/
 static ulong ma_real_read(NET *net, size_t *complen)
 {
@@ -381,7 +384,7 @@ static ulong ma_real_read(NET *net, size_t *complen)
   {
     while (remain > 0)
     {
-      /* First read is done with non blocking mode */
+      /* First read is done with non-blocking mode */
       if ((length=ma_pvio_cache_read(net->pvio, pos,remain)) <= 0L)
       {
         len= packet_error;
@@ -443,25 +446,38 @@ ulong ma_net_read(NET *net)
       size_t length= 0;
       ulong last_pos= net->where_b;
 
-      do 
+      do
       {
+        if (length + len > net->max_packet_size) {
+          net->error= 1;
+          net->pvio->set_error(net->pvio->mysql, CR_NET_PACKET_TOO_LARGE, SQLSTATE_UNKNOWN, 0);
+          return packet_error;
+        }
         length+= len;
         net->where_b+= (unsigned long)len;
         len= ma_real_read(net, &complen);
       } while (len == MAX_PACKET_LENGTH);
       net->where_b= last_pos;
-      if (len != packet_error)
+      if (len != packet_error) {
         len+= length;
+      }
     }
-    net->read_pos = net->buff + net->where_b;
-    if (len != packet_error)
+    if (len != packet_error) {
+      if (len > net->max_packet_size)
+      {
+        net->error = 1;
+        net->pvio->set_error(net->pvio->mysql, CR_NET_PACKET_TOO_LARGE, SQLSTATE_UNKNOWN, 0);
+        return packet_error;
+      }
+      net->read_pos = net->buff + net->where_b;
       net->read_pos[len]=0;		/* Safeguard for mysql_use_result */
+    }
     return (ulong)len;
 #ifdef HAVE_COMPRESS
   }
   else
   {
-    /* 
+    /*
        compressed protocol:
 
        --------------------------------------
@@ -521,7 +537,7 @@ ulong ma_net_read(NET *net)
           else
           {
             /* remove packet_header */
-            memmove(net->buff + current, 
+            memmove(net->buff + current,
                 net->buff + current + 4,
                 buffer_length - current);
             buffer_length-= 4;
@@ -547,7 +563,7 @@ ulong ma_net_read(NET *net)
         }
       }
       if (start)
-      { 
+      {
         memmove(net->buff, net->buff + start, buffer_length - start);
         /* decrease buflen and current */
         current -= start;

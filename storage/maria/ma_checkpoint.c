@@ -53,9 +53,6 @@ static PAGECACHE_FILE *dfiles, /**< data files to flush in background */
   *dfiles_end; /**< list of data files ends here */
 static PAGECACHE_FILE *kfiles, /**< index files to flush in background */
   *kfiles_end; /**< list of index files ends here */
-/* those two statistics below could serve in SHOW GLOBAL STATUS */
-static uint checkpoints_total= 0, /**< all checkpoint requests made */
-  checkpoints_ok_total= 0; /**< all checkpoints which succeeded */
 
 struct st_filter_param
 {
@@ -314,8 +311,6 @@ end:
     my_free(record_pieces[i].str);
   mysql_mutex_lock(&LOCK_checkpoint);
   checkpoint_in_progress= CHECKPOINT_NONE;
-  checkpoints_total++;
-  checkpoints_ok_total+= !error;
   mysql_mutex_unlock(&LOCK_checkpoint);
   DBUG_RETURN(error);
 }
@@ -791,7 +786,7 @@ static int collect_tables(LEX_STRING *str, LSN checkpoint_start_log_horizon)
     MARIA_SHARE *share= info->s;
     /* the first three variables below can never change */
     if (share->base.born_transactional && !share->temporary &&
-        share->mode != O_RDONLY &&
+        (share->index_mode != O_RDONLY && share->data_mode != O_RDONLY) &&
         !(share->in_checkpoint & MARIA_CHECKPOINT_SEEN_IN_LOOP))
     {
       /*
@@ -983,7 +978,7 @@ static int collect_tables(LEX_STRING *str, LSN checkpoint_start_log_horizon)
       Tables in a normal state have their two file descriptors open.
       In some rare cases like REPAIR, some descriptor may be closed or even
       -1. If that happened, the _ma_state_info_write() may fail. This is
-      prevented by enclosing all all places which close/change kfile.file with
+      prevented by enclosing all places which close/change kfile.file with
       intern_lock.
     */
     kfile= share->kfile;

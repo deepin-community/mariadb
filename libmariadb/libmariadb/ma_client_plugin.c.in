@@ -245,8 +245,14 @@ static void load_env_plugins(MYSQL *mysql)
   if (ma_check_env_str(s))
     return;
 
-  free_env= strdup(s);
+  free_env= strdup(s); // @infer-ignore NULLPTR_DEREFERENCE
   plugs= s= free_env;
+
+  if (!free_env)
+  {
+    SET_CLIENT_ERROR(mysql, CR_OUT_OF_MEMORY, SQLSTATE_UNKNOWN, 0);
+    return;
+  }
 
   do {
     if ((s= strchr(plugs, ';')))
@@ -303,7 +309,7 @@ int mysql_client_plugin_init()
 /**
   Deinitializes the client plugin layer.
 
-  Unloades all client plugins and frees any associated resources.
+  Unloads all client plugins and frees any associated resources.
 */
 
 void mysql_client_plugin_deinit()

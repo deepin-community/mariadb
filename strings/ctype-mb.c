@@ -233,7 +233,7 @@ int my_wildcmp_mb(CHARSET_INFO *cs,
 }
 
 
-size_t my_numchars_mb(CHARSET_INFO *cs __attribute__((unused)),
+size_t my_numchars_mb(CHARSET_INFO *cs,
 		      const char *pos, const char *end)
 {
   register size_t count= 0;
@@ -247,7 +247,7 @@ size_t my_numchars_mb(CHARSET_INFO *cs __attribute__((unused)),
 }
 
 
-size_t my_charpos_mb(CHARSET_INFO *cs __attribute__((unused)),
+size_t my_charpos_mb(CHARSET_INFO *cs,
 		     const char *pos, const char *end, size_t length)
 {
   const char *start= pos;
@@ -258,7 +258,7 @@ size_t my_charpos_mb(CHARSET_INFO *cs __attribute__((unused)),
     pos+= (mb_len= my_ismbchar(cs, pos, end)) ? mb_len : 1;
     length--;
   }
-  return (size_t) (length ? end+2-start : pos-start);
+  return (size_t) (length ? (end-start)+2 : pos-start);
 }
 
 
@@ -559,6 +559,7 @@ my_hash_sort_mb_nopad_bin(CHARSET_INFO *cs __attribute__((unused)),
 {
   register ulong m1= *nr1, m2= *nr2;
   const uchar *end= key + len;
+  DBUG_ASSERT(key); /* Avoid UBSAN nullptr-with-offset */
   for (; key < end ; key++)
   {
     MY_HASH_ADD(m1, m2, (uint)*key);
@@ -577,6 +578,7 @@ my_hash_sort_mb_bin(CHARSET_INFO *cs __attribute__((unused)),
     'A ' and 'A' as identical
   */
   const uchar *end= skip_trailing_space(key, len);
+  DBUG_ASSERT(key);  /* Avoid UBSAN nullptr-with-offset */
   my_hash_sort_mb_nopad_bin(cs, key, end - key, nr1, nr2);
 }
 

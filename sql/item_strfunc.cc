@@ -57,9 +57,40 @@ C_MODE_END
 #endif
 
 /* fmtlib include (https://fmt.dev/). */
-#define FMT_STATIC_THOUSANDS_SEPARATOR ','
 #define FMT_HEADER_ONLY 1
 #include "fmt/args.h"
+
+/*
+  an allocator that implements std::allocator interface.
+  can be used with std or fmt.
+  but it uses our memory accounting
+  and allows to limit strings to max_allowed_packet
+  to be more generic needs to take MY_THREAD_SPECIFIC and PSI key as arguments,
+  and limit the amount of memory allocated, not just size of one allocation
+*/
+template <typename T> struct my_allocator {
+  using value_type= T;
+  std::size_t max_alloc;
+
+  my_allocator(std::size_t max_alloc) : max_alloc(max_alloc) {};
+  template <typename U> my_allocator(const my_allocator<U>&o)
+    : max_alloc(o.max_alloc) {}
+
+  T* allocate(std::size_t n)
+  {
+    void* p= n > max_alloc / sizeof(T)
+             ? nullptr : my_malloc(PSI_INSTRUMENT_MEM, n * sizeof(T),
+                                   MYF(MY_THREAD_SPECIFIC));
+    if (!p)
+      throw std::bad_alloc();
+    return static_cast<T*>(p);
+  }
+
+  std::size_t max_size() { return max_alloc / sizeof(T); }
+  void deallocate(T* p, std::size_t) noexcept { my_free(p); }
+  bool operator==(const my_allocator&) const noexcept { return true; }
+  bool operator!=(const my_allocator&) const noexcept { return false; }
+};
 
 size_t username_char_length= USERNAME_CHAR_LENGTH;
 
@@ -291,7 +322,7 @@ String *Item_func_sha2::val_str_ascii(String *str)
   /* Convert the large number to a string-hex representation. */
   array_to_hex((char *) str->ptr(), digest_buf, (uint)digest_length);
 
-  /* We poked raw bytes in.  We must inform the the String of its length. */
+  /* We poked raw bytes in.  We must inform the String of its length. */
   str->length((uint) digest_length*2); /* Each byte as two nybbles */
 
   null_value= FALSE;
@@ -946,13 +977,15 @@ String *Item_func_des_encrypt::val_str(String *str)
   }
   else
   {
-    String *keystr= args[1]->val_str(str);
+    String key_value;
+    String *keystr= args[1]->val_str(&key_value);
     if (!keystr)
       goto error;
     key_number=127;				// User key string
 
     /* We make good 24-byte (168 bit) key from given plaintext key with MD5 */
     bzero((char*) &ivec,sizeof(ivec));
+    bzero((char*) &keyblock,sizeof(keyblock));
     if (!EVP_BytesToKey(EVP_des_ede3_cbc(),EVP_md5(),NULL,
 		   (uchar*) keystr->ptr(), (int) keystr->length(),
 		   1, (uchar*) &keyblock,ivec))
@@ -1055,11 +1088,13 @@ String *Item_func_des_decrypt::val_str(String *str)
   else
   {
     // We make good 24-byte (168 bit) key from given plaintext key with MD5
-    String *keystr= args[1]->val_str(str);
+    String key_value;
+    String *keystr= args[1]->val_str(&key_value);
     if (!keystr)
       goto error;
 
     bzero((char*) &ivec,sizeof(ivec));
+    bzero((char*) &keyblock,sizeof(keyblock));
     if (!EVP_BytesToKey(EVP_des_ede3_cbc(),EVP_md5(),NULL,
 		   (uchar*) keystr->ptr(),(int) keystr->length(),
 		   1,(uchar*) &keyblock,ivec))
@@ -1500,8 +1535,7 @@ bool Item_func_replace::fix_length_and_dec(THD *thd)
   this is done in the constructor to be in the same memroot as
   the item itself
 */
-Item_func_sformat::Item_func_sformat(THD *thd, List<Item> &list)
-  : Item_str_func(thd, list)
+void Item_func_sformat::alloc(THD *thd)
 {
   val_arg= new (thd->mem_root) String[arg_count];
 }
@@ -1511,8 +1545,6 @@ bool Item_func_sformat::fix_length_and_dec(THD *thd)
 {
   if (!val_arg)
     return TRUE;
-
-  ulonglong char_length= 0;
 
   uint flags= MY_COLL_ALLOW_SUPERSET_CONV |
               MY_COLL_ALLOW_COERCIBLE_CONV |
@@ -1534,8 +1566,8 @@ bool Item_func_sformat::fix_length_and_dec(THD *thd)
       return TRUE;
   }
 
-  char_length= MAX_BLOB_WIDTH;
-  fix_char_length_ulonglong(char_length);
+  max_length= (uint32)MY_MIN((ulonglong)thd->variables.max_allowed_packet,
+                             thd->variables.max_mem_used);
   return FALSE;
 }
 
@@ -1560,6 +1592,15 @@ namespace fmt {
   };
 };
 
+struct fmt_locale_comma : std::numpunct<char>
+{
+  char do_thousands_sep() const override { return ','; }
+  std::string do_grouping() const override { return "\3"; }
+};
+static std::locale fmt_locale(std::locale(), new fmt_locale_comma);
+
+using fmt_buffer= fmt::basic_memory_buffer<char, fmt::inline_buffer_size,
+                                           my_allocator<char> >;
 /*
   SFORMAT(format_string, ...)
   This function receives a formatting specification string and N parameters
@@ -1608,14 +1649,19 @@ String *Item_func_sformat::val_str(String *res)
     }
   }
 
-  null_value= false;
   /* Create the string output  */
   try
   {
-    auto text = fmt::vformat(fmt_arg->c_ptr_safe(), arg_store);
-    res->length(0);
-    res->set_charset(collation.collation);
-    res->append(text.c_str(), text.size(), fmt_arg->charset());
+    /* have to use *1.5 to match fmt realloc strategy */
+    fmt_buffer text{my_allocator<char>(max_length + max_length/2)};
+    fmt::vformat_to(std::back_inserter(text), fmt_locale,
+                    fmt_arg->c_ptr_safe(), arg_store);
+    if (!((null_value= text.size() > max_length)))
+    {
+      res->length(0);
+      res->set_charset(collation.collation);
+      res->append(text.data(), text.size(), fmt_arg->charset());
+    }
   }
   catch (const fmt::format_error &ex)
   {
@@ -1624,6 +1670,10 @@ String *Item_func_sformat::val_str(String *res)
                         WARN_SFORMAT_ERROR,
                         ER_THD(thd, WARN_SFORMAT_ERROR), ex.what());
     null_value= true;
+  }
+  catch (const std::bad_alloc&)
+  {
+    null_value= true; // OOM
   }
   return null_value ? NULL : res;
 }
@@ -3348,32 +3398,32 @@ String *Item_func_make_set::val_str(String *str)
     if (bits & 1)
     {
       String *res= (*ptr)->val_str(str);
-      if (res)					// Skip nulls
+      if (res)                                  // Skip nulls
       {
-	if (!first_found)
-	{					// First argument
-	  first_found=1;
-	  if (res != str)
-	    result=res;				// Use original string
-	  else
-	  {
-	    if (tmp_str.copy(*res))		// Don't use 'str'
+        if (!first_found)
+        {                                       // First argument
+          first_found=1;
+          if (res->ptr() != str->ptr())
+            result=res;                         // Use original string
+          else
+          {
+            if (tmp_str.copy(*res))             // Don't use 'str'
               return make_empty_result(str);
-	    result= &tmp_str;
-	  }
-	}
-	else
-	{
-	  if (result != &tmp_str)
-	  {					// Copy data to tmp_str
-	    if (tmp_str.alloc(result->length()+res->length()+1) ||
-		tmp_str.copy(*result))
+            result= &tmp_str;
+          }
+        }
+        else
+        {
+          if (result != &tmp_str)
+          {                                     // Copy data to tmp_str
+            if (tmp_str.alloc(result->length()+res->length()+1) ||
+                tmp_str.copy(*result))
               return make_empty_result(str);
-	    result= &tmp_str;
-	  }
-	  if (tmp_str.append(STRING_WITH_LEN(","), &my_charset_bin) || tmp_str.append(*res))
+            result= &tmp_str;
+          }
+          if (tmp_str.append(STRING_WITH_LEN(","), &my_charset_bin) || tmp_str.append(*res))
             return make_empty_result(str);
-	}
+        }
       }
     }
   }
@@ -3771,8 +3821,10 @@ String *Item_func_rpad::val_str(String *str)
   }
 
   if (count <= (res_char_length= res->numchars()))
-  {						// String to pad is big enough
-    res->length(res->charpos((int) count));	// Shorten result if longer
+  {                                             // String to pad is big enough
+    int len= res->charpos((int) count);
+    res= copy_if_not_alloced(str, res, len);
+    res->length(len);                           // Shorten result if longer
     return (res);
   }
 
@@ -3867,7 +3919,9 @@ String *Item_func_lpad::val_str(String *str)
 
   if (count <= res_char_length)
   {
-    res->length(res->charpos((int) count));
+    int len= res->charpos((int) count);
+    res= copy_if_not_alloced(str, res, len);
+    res->length(len);
     return res;
   }
   
@@ -4074,9 +4128,10 @@ bool Item_func_set_collation::fix_length_and_dec(THD *thd)
 }
 
 
-bool Item_func_set_collation::eq(const Item *item, bool binary_cmp) const
+bool Item_func_set_collation::eq(const Item *item,
+                                 const Eq_config &config) const
 {
-  return Item_func::eq(item, binary_cmp) &&
+  return Item_func::eq(item, config) &&
          collation.collation == item->collation.collation;
 }
 
@@ -4251,9 +4306,21 @@ String *Item_func_hex::val_str_ascii_from_val_str(String *str)
 {
   DBUG_ASSERT(&tmp_value != str);
   String *res= args[0]->val_str(&tmp_value);
-  DBUG_ASSERT(res != str);
+  THD *thd= current_thd;
+
   if ((null_value= (res == NULL)))
     return NULL;
+
+  if (res->length()*2 > thd->variables.max_allowed_packet)
+  {
+    push_warning_printf(thd, Sql_condition::WARN_LEVEL_WARN,
+                        ER_WARN_ALLOWED_PACKET_OVERFLOWED,
+                        ER_THD(thd, ER_WARN_ALLOWED_PACKET_OVERFLOWED),
+                        func_name(), thd->variables.max_allowed_packet);
+    null_value= true;
+    return NULL;
+  }
+
   return str->set_hex(res->ptr(), res->length()) ? make_empty_result(str) : str;
 }
 
@@ -4560,7 +4627,7 @@ String *Item_func_quote::val_str(String *str)
   ulong max_allowed_packet= current_thd->variables.max_allowed_packet;
   char *from, *to, *end, *start;
   String *arg= args[0]->val_str(&tmp_value);
-  uint arg_length, new_length;
+  size_t arg_length, new_length;
   if (!arg)					// Null argument
   {
     /* Return the string 'NULL' */
@@ -5205,9 +5272,9 @@ String *Item_func_dyncol_json::val_str(String *str)
   if ((rc= mariadb_dyncol_json(&col, &json)))
   {
     dynamic_column_error_message(rc);
+    dynstr_free(&json);
     goto null;
   }
-  bzero(&col, sizeof(col));
   {
     /* Move result from DYNAMIC_COLUMN to str */
     char *ptr;
@@ -5220,7 +5287,6 @@ String *Item_func_dyncol_json::val_str(String *str)
   return str;
 
 null:
-  bzero(&col, sizeof(col));
   null_value= TRUE;
   return NULL;
 }
@@ -6155,7 +6221,10 @@ String *Item_func_format_bytes::val_str_ascii(String *)
   if (null_value)
     return 0;
 
-  double bytes_abs= fabs(bytes);
+  /*
+    snprintf below uses %4.2f, so 1023.99 MiB should be shown as 1.00 GiB
+  */
+  double bytes_abs= fabs(bytes)/1023.995*1024;
 
   constexpr uint64_t kib{1024};
   constexpr uint64_t mib{1024 * kib};

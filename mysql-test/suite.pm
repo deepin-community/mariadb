@@ -49,6 +49,7 @@ sub skip_combinations {
 
   $skip{'include/not_windows.inc'} = 'Requires not Windows' if IS_WINDOWS;
   $skip{'include/not_aix.inc'} = 'Requires not AIX' if IS_AIX;
+  $skip{'include/not_ssl.inc'} = 'Skipped if --ssl' if $::opt_ssl;
 
   $skip{'main/plugin_loaderr.test'} = 'needs compiled-in innodb'
             unless $::mysqld_variables{'innodb'} eq "ON";
@@ -102,6 +103,10 @@ sub skip_combinations {
   
   $skip{'include/check_windows_admin.inc'} = 'Requires admin privileges'
     unless IS_WINDOWS and Win32::IsAdminUser();
+
+  # MDEV-38326. Chained TLS certificates fails verification for schannel clients
+  $skip{'main/chained_ssl_certificates.test'} = 'Skip if on Windows without OpenSSL'
+    unless !IS_WINDOWS || $openssl_ver;
 
   %skip;
 }

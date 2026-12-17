@@ -30,6 +30,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include <string.h>
 #include <errmsg.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <ma_server_error.h>
 #include <mysql/client_plugin.h>
 #include <errmsg.h>
@@ -84,10 +85,13 @@ if (force_tls || fingerprint[0])\
 
 MYSQL *mysql_default = NULL;  /* default connection */
 
+#define IS_MAXSCALE_ENV() \
+    ((getenv("srv") != NULL && strcmp(getenv("srv"), "maxscale") == 0) || \
+    (getenv("MAXSCALE_TAG") != NULL && strlen(getenv("MAXSCALE_TAG")) > 0))
+
 #define IS_MAXSCALE()\
    ((mysql_default && strstr(mysql_get_server_info(mysql_default), "maxScale")) ||\
-    (getenv("srv")!=NULL && (strcmp(getenv("srv"), "maxscale") == 0 ||\
-     strcmp(getenv("srv"), "skysql-ha") == 0)))
+     IS_MAXSCALE_ENV())
 
 #define SKIP_MAXSCALE \
 if (IS_MAXSCALE()) \
@@ -95,6 +99,10 @@ if (IS_MAXSCALE()) \
   diag("test disabled with maxscale"); \
   return SKIP; \
 }
+
+#define IS_ENTERPRISE()\
+   ((mysql_default && strstr(mysql_get_server_info(mysql_default), "enterprise")) ||\
+     (getenv("srv")!=NULL && (strcmp(getenv("srv"), "enterprise"))))
 
 #define IS_XPAND()\
    ((mysql_default && strstr(mysql_get_server_info(mysql_default), "Xpand")) ||\
@@ -128,9 +136,9 @@ if (!((mysql->server_capabilities & CLIENT_LOCAL_FILES) &&  \
 
 #define SKIP_TRAVIS()\
 do {\
-  if (getenv("TRAVIS"))\
+  if (getenv("TRAVIS") || getenv("GITHUB_ACTIONS"))\
   {\
-    diag("Skip test on Travis CI");\
+    diag("Skip test on Travis CI or GitHub Actions");\
     return SKIP;\
   }\
 }while(0)
@@ -139,7 +147,7 @@ do {\
 do {\
   if (!mariadb_connection(mysql))\
   {\
-    diag("Skip test for non MariaDB server");\
+    diag("Skip test for non-MariaDB server");\
     return OK;\
   }\
 } while(0)
@@ -154,12 +162,31 @@ do {\
   }\
 } while(0)
 
+#define check_mysql_err(rc, mysql) \
+do {\
+  if (rc)\
+  {\
+    diag("Error (%d): %s (%d) in %s line %d", rc, mysql_error(mysql), \
+         mysql_errno(mysql), __FILE__, __LINE__);\
+    goto error;\
+  }\
+} while(0)
+
 #define check_stmt_rc(rc, stmt) \
 do {\
   if (rc)\
   {\
     diag("Error: %s (%s: %d)", mysql_stmt_error(stmt), __FILE__, __LINE__);\
     return(FAIL);\
+  }\
+} while(0)
+
+#define check_stmt_err(rc, stmt) \
+do {\
+  if (rc)\
+  {\
+    diag("Error: %s (%s: %d)", mysql_stmt_error(stmt), __FILE__, __LINE__);\
+    goto error;\
   }\
 } while(0)
 
@@ -187,6 +214,14 @@ do {\
   {\
     diag("Test skipped (connection handler)");\
     return SKIP;\
+  }\
+} while(0)
+
+#define check(expr)\
+do {\
+  if (!(expr)) {\
+    diag("Out of memory (%s:%d)", __FILE__, __LINE__);\
+    return FAIL;\
   }\
 } while(0)
 
@@ -275,7 +310,7 @@ int do_verify_prepare_field(MYSQL_RES *result,
                             enum enum_field_types type __attribute__((unused)),
                             const char *table,
                             const char *org_table, const char *db,
-                            unsigned long length __attribute__((unused)), 
+                            unsigned long length __attribute__((unused)),
                             const char *def __attribute__((unused)),
                             const char *file __attribute__((unused)),
                             int line __attribute__((unused)))
@@ -363,7 +398,7 @@ get_one_option(int optid, const struct my_option *opt __attribute__((unused)),
 {
   switch (optid) {
   case '?':
-  case 'I':                           
+  case 'I':
     my_print_help(test_options);
     exit(0);
     break;
@@ -421,7 +456,7 @@ my_bool query_int_variable(MYSQL *con, const char *var_name, int *var_value)
           (const char *) var_name);
 
   FAIL_IF(mysql_query(con, query_buffer), "Query failed");
-  FAIL_UNLESS(rs= mysql_store_result(con), "Invaliid result set");
+  FAIL_UNLESS(rs= mysql_store_result(con), "Invalid result set");
   FAIL_UNLESS(row= mysql_fetch_row(rs), "Nothing to fetch");
 
   is_null= row[0] == NULL;
@@ -508,7 +543,7 @@ int check_variable(MYSQL *mysql, const char *variable, const char *value)
   return FAIL;
 }
 
-/* 
+/*
  * function *test_connect
  *
  * returns a new connection. This function will be called, if the test doesn't
@@ -545,7 +580,7 @@ MYSQL *test_connect(struct my_tests_st *test)
   if (!(my_test_connect(mysql, hostname, username, password,
                            schema, port, socketname, (test) ? test->connect_flags:0, 1)))
   {
-    diag("Couldn't establish connection to server %s. Error (%d): %s", 
+    diag("Couldn't establish connection to server %s. Error (%d): %s",
                    hostname, mysql_errno(mysql), mysql_error(mysql));
     mysql_close(mysql);
     return(NULL);
@@ -628,7 +663,6 @@ void get_envvars() {
       ssl_port= atoi(envvar);
     else
       ssl_port = port;
-    diag("ssl_port: %d", ssl_port);
   }
 
   if (!force_tls && (envvar= check_envvar("MYSQL_TEST_TLS")))
@@ -639,15 +673,17 @@ void get_envvars() {
     if ((envvar= check_envvar("MYSQL_TEST_SOCKET")) ||
         (envvar= check_envvar("MASTER_MYSOCK")))
       socketname= envvar;
-    diag("socketname: %s", socketname);
   }
   if ((envvar= check_envvar("MYSQL_TEST_PLUGINDIR")))
     plugindir= envvar;
 
-  if (IS_XPAND())
-  {
-
-  }
+  diag("Connection parameters");
+  diag("Schema: %s", schema);
+  diag("Host: %s", hostname);
+  diag("Port: %d", port);
+  diag("TLS Port: %d", ssl_port);
+  diag("Socket: %s", socketname);
+  diag("Plugindir: %s", plugindir);
 }
 
 MYSQL *my_test_connect(MYSQL *mysql,
@@ -661,6 +697,7 @@ MYSQL *my_test_connect(MYSQL *mysql,
                        my_bool auto_fingerprint)
 {
   char *have_fp;
+  my_bool verify= 0;
   if (force_tls)
     mysql_options(mysql, MYSQL_OPT_SSL_ENFORCE, &force_tls);
   mysql_get_optionv(mysql, MARIADB_OPT_SSL_FP, &have_fp);
@@ -668,6 +705,14 @@ MYSQL *my_test_connect(MYSQL *mysql,
   {
     mysql_options(mysql, MARIADB_OPT_SSL_FP, fingerprint);
   }
+
+  if (IS_MAXSCALE_ENV() && host && hostname && strcmp(host, hostname) == 0)
+  {
+    mysql_get_optionv(mysql, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify);
+    if (force_tls || verify || mysql->options.use_ssl)
+      port= ssl_port;
+  }
+
   if (!mysql_real_connect(mysql, host, user, passwd, db, port, unix_socket, clientflag))
   {
     diag("error: %s", mysql_error(mysql));
@@ -700,7 +745,8 @@ void run_tests(struct my_tests_st *test) {
   mysql_options(mysql, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify);
   mysql_ssl_set(mysql, NULL, NULL, NULL, NULL, NULL);
 
-  if (!mysql_real_connect(mysql, hostname, username, password, schema, port, socketname, 0))
+  if (!mysql_real_connect(mysql, hostname, username, password, schema,
+                          IS_MAXSCALE_ENV() ? ssl_port : port, socketname, 0))
   {
     diag("Error: %s", mysql_error(mysql));
     BAIL_OUT("Can't establish TLS connection to server.");

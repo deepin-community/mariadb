@@ -952,6 +952,12 @@ Type_handler::aggregate_for_result_traditional(const Type_handler *a,
     }
     return a;
   }
+  /* Keep a hex hybrid through a typeless NULL (as the rules keep BIT); the
+     merge below has no hybrid type and would demote it to VARCHAR. */
+  if (a == &type_handler_hex_hybrid && b == &type_handler_null)
+    return a;
+  if (b == &type_handler_hex_hybrid && a == &type_handler_null)
+    return b;
   enum_field_types ta= a->traditional_merge_field_type();
   enum_field_types tb= b->traditional_merge_field_type();
   enum_field_types res= field_types_merge_rules[merge_type2index(ta)]
@@ -1153,7 +1159,7 @@ bool Field_longstr::val_bool()
   @details
   The function returns a double number between 0.0 and 1.0 as the relative
   position of the value of the this field in the numeric interval of [min,max].
-  If the value is not in the interval the the function returns 0.0 when
+  If the value is not in the interval the function returns 0.0 when
   the value is less than min, and, 1.0 when the value is greater than max.
 
   @param  min  value of the left end of the interval
@@ -1214,7 +1220,7 @@ static inline double safe_substract(ulonglong a, ulonglong b)
   @details
   The function returns a double number between 0.0 and 1.0 as the relative
   position of the value of the this field in the string interval of [min,max].
-  If the value is not in the interval the the function returns 0.0 when
+  If the value is not in the interval the function returns 0.0 when
   the value is less than min, and, 1.0 when the value is greater than max.
 
   @note
@@ -2532,7 +2538,9 @@ uint Field::fill_cache_field(CACHE_FIELD *copy)
 bool Field::get_date(MYSQL_TIME *to, date_mode_t mode)
 {
   StringBuffer<40> tmp;
-  Temporal::Warn_push warn(get_thd(), nullptr, nullptr, nullptr, to, mode);
+  Temporal::Warn_push warn(get_thd(), table ? table->s->db.str : nullptr,
+                           table ? table->s->table_name.str : nullptr,
+                           field_name.str, to, mode);
   Temporal_hybrid *t= new(to) Temporal_hybrid(get_thd(), &warn,
                                               val_str(&tmp), mode);
   return !t->is_valid_temporal();
@@ -2729,7 +2737,7 @@ bool Field_null::is_equal(const Column_definition &new_field) const
 {
   DBUG_ASSERT(!compression_method());
   return (new_field.type_handler() == type_handler() &&
-          !compare_collations(new_field.charset, field_charset()) &&
+          new_field.charset->eq_collation(field_charset()) &&
           new_field.length == max_display_length());
 }
 
@@ -4811,17 +4819,17 @@ void Field_longlong::set_max()
   int8store(ptr, unsigned_flag ? ULONGLONG_MAX : LONGLONG_MAX);
 }
 
-bool Field_longlong::is_max()
+bool Field_longlong::is_max(const uchar *ptr_arg) const
 {
   DBUG_ASSERT(marked_for_read());
   if (unsigned_flag)
   {
     ulonglong j;
-    j= uint8korr(ptr);
+    j= uint8korr(ptr_arg);
     return j == ULONGLONG_MAX;
   }
   longlong j;
-  j= sint8korr(ptr);
+  j= sint8korr(ptr_arg);
   return j == LONGLONG_MAX;
 }
 
@@ -4843,6 +4851,10 @@ int Field_float::store(const char *from,size_t len,CHARSET_INFO *cs)
 
 int Field_float::store(double nr)
 {
+  if (nr == 0.0)
+  {
+    nr= 0.0; // correct negative zero
+  }
   DBUG_ASSERT(marked_for_write_or_computed());
   int error= truncate_double(&nr, field_length,
                              not_fixed ? NOT_FIXED_DEC : dec,
@@ -4987,6 +4999,10 @@ int Field_double::store(const char *from,size_t len,CHARSET_INFO *cs)
 
 int Field_double::store(double nr)
 {
+  if (nr == 0.0)
+  {
+    nr= 0.0; // correct negative zero
+  }
   DBUG_ASSERT(marked_for_write_or_computed());
   int error= truncate_double(&nr, field_length,
                              not_fixed ? NOT_FIXED_DEC : dec,
@@ -5873,16 +5889,16 @@ void Field_timestampf::set_max()
   DBUG_VOID_RETURN;
 }
 
-bool Field_timestampf::is_max()
+bool Field_timestampf::is_max(const uchar *ptr_arg) const
 {
-  longlong timestamp= mi_uint4korr(ptr);
+  longlong timestamp= mi_uint4korr(ptr_arg);
   DBUG_ENTER("Field_timestampf::is_max");
   DBUG_ASSERT(marked_for_read());
 
   /* Allow old max value and new max value */
   DBUG_RETURN((timestamp == TIMESTAMP_MAX_VALUE ||
                timestamp == INT_MAX32) &&
-              mi_uint3korr(ptr + 4) == TIME_MAX_SECOND_PART);
+              mi_uint3korr(ptr_arg + 4) == TIME_MAX_SECOND_PART);
 }
 
 my_time_t Field_timestampf::get_timestamp(const uchar *pos,
@@ -6746,11 +6762,15 @@ longlong Field_year::val_int(void)
 String *Field_year::val_str(String *val_buffer,
 			    String *val_ptr __attribute__((unused)))
 {
-  DBUG_ASSERT(field_length < 5);
-  val_buffer->alloc(5);
+  /* "YYYY" + NUL terminator */
+  static const size_t YEAR_STR_BUFF_LEN= 5;
+  DBUG_ASSERT(field_length < YEAR_STR_BUFF_LEN);
+  val_buffer->alloc(YEAR_STR_BUFF_LEN);
   val_buffer->length(field_length);
   char *to=(char*) val_buffer->ptr();
-  sprintf(to,field_length == 2 ? "%02d" : "%04d",(int) Field_year::val_int());
+  snprintf(to, YEAR_STR_BUFF_LEN,
+           field_length == 2 ? "%02d" : "%04d",
+           (int) Field_year::val_int());
   val_buffer->set_charset(&my_charset_numeric);
   return val_buffer;
 }
@@ -7576,7 +7596,7 @@ bool Field_string::is_equal(const Column_definition &new_field) const
   DBUG_ASSERT(!compression_method());
   return (new_field.type_handler() == type_handler() &&
           new_field.char_length == char_length() &&
-          !compare_collations(new_field.charset, field_charset()) &&
+          new_field.charset->eq_collation(field_charset()) &&
           new_field.length == max_display_length());
 }
 
@@ -7600,7 +7620,7 @@ Field_longstr::cmp_to_string_with_same_collation(const Item_bool_func *cond,
 {
   return (!cmp_is_done_using_type_handler_of_this(cond, item) ?
           Data_type_compatibility::INCOMPATIBLE_DATA_TYPE :
-          compare_collations(charset(), cond->compare_collation()) ?
+          !charset()->eq_collation(cond->compare_collation()) ?
           Data_type_compatibility::INCOMPATIBLE_COLLATION :
           Data_type_compatibility::OK);
 }
@@ -7612,7 +7632,7 @@ Field_longstr::cmp_to_string_with_stricter_collation(const Item_bool_func *cond,
 {
   return (!cmp_is_done_using_type_handler_of_this(cond, item) ?
           Data_type_compatibility::INCOMPATIBLE_DATA_TYPE :
-          (compare_collations(charset(), cond->compare_collation()) &&
+          (!charset()->eq_collation(cond->compare_collation()) &&
            !(cond->compare_collation()->state & MY_CS_BINSORT) &&
            !Utf8_narrow::should_do_narrowing(this, cond->compare_collation())) ?
           Data_type_compatibility::INCOMPATIBLE_COLLATION :
@@ -8531,6 +8551,59 @@ Field *Field_varstring::make_new_field(MEM_ROOT *root, TABLE *new_table,
 }
 
 
+Field *Field_varstring_compressed::make_new_field(MEM_ROOT *root, TABLE *new_table,
+                                                  bool keep_type)
+{
+  Field_varstring *res;
+  if (new_table->s->is_optimizer_tmp_table())
+  {
+    /*
+      Compressed field cannot be part of a key. For optimizer temporary
+      table we create uncompressed substitute.
+    */
+    res= new (root) Field_varstring(ptr, field_length, length_bytes, null_ptr,
+                                    null_bit, Field::NONE, &field_name,
+                                    new_table->s, charset());
+    if (res)
+    {
+      res->init_for_make_new_field(new_table, orig_table);
+      /* See Column_definition::create_length_to_internal_length_string() */
+      res->field_length--;
+    }
+  }
+  else
+    res= (Field_varstring*) Field::make_new_field(root, new_table, keep_type);
+  if (res)
+    res->length_bytes= length_bytes;
+  return res;
+}
+
+Field *Field_blob_compressed::make_new_field(MEM_ROOT *root, TABLE *new_table,
+                                                  bool keep_type)
+{
+  Field_blob *res;
+  if (new_table->s->is_optimizer_tmp_table())
+  {
+    /*
+      Compressed field cannot be part of a key. For optimizer temporary
+      table we create uncompressed substitute.
+    */
+    res= new (root) Field_blob(ptr, null_ptr, null_bit, Field::NONE, &field_name,
+                               new_table->s, packlength, charset());
+    if (res)
+    {
+      res->init_for_make_new_field(new_table, orig_table);
+      /* See Column_definition::create_length_to_internal_length_string() */
+      res->field_length--;
+    }
+  }
+  else
+    res= (Field_blob *) Field::make_new_field(root, new_table, keep_type);
+  return res;
+}
+
+
+
 Field *Field_varstring::new_key_field(MEM_ROOT *root, TABLE *new_table,
                                       uchar *new_ptr, uint32 length,
                                       uchar *new_null_ptr, uint new_null_bit)
@@ -8552,7 +8625,7 @@ bool Field_varstring::is_equal(const Column_definition &new_field) const
           new_field.length == field_length &&
           new_field.char_length == char_length() &&
           !new_field.compression_method() == !compression_method() &&
-          !compare_collations(new_field.charset, field_charset()));
+          new_field.charset->eq_collation(field_charset()));
 }
 
 
@@ -8639,7 +8712,7 @@ int Field_longstr::compress(char *to, uint to_length,
     /* Store uncompressed */
     to[0]= 0;
     if (buf_length < to_length)
-      memcpy(to + 1, buf, buf_length);
+      memmove(to + 1, buf, buf_length);
     else
     {
       /* Storing string at blob capacity, e.g. 255 bytes string to TINYBLOB. */
@@ -8820,7 +8893,7 @@ uint32 Field_blob::get_length(const uchar *pos, uint packlength_arg) const
 */
 int Field_blob::copy_value(Field_blob *from)
 {
-  DBUG_ASSERT(!compare_collations(field_charset(), from->charset()));
+  DBUG_ASSERT(field_charset()->eq_collation(from->charset()));
   DBUG_ASSERT(!compression_method() == !from->compression_method());
   int rc= 0;
   uint32 length= from->get_length();
@@ -8869,7 +8942,7 @@ int Field_blob::store(const char *from,size_t length,CHARSET_INFO *cs)
     DBUG_ASSERT(length <= max_data_length());
     
     new_length= length;
-    copy_length= table->in_use->variables.group_concat_max_len;
+    copy_length= table->in_use->gconcat_max_len();
     if (new_length > copy_length)
     {
       new_length= Well_formed_prefix(cs,
@@ -9026,6 +9099,10 @@ int Field_blob::cmp(const uchar *a_ptr, const uchar *b_ptr) const
   memcpy(&blob1, a_ptr+packlength, sizeof(char*));
   memcpy(&blob2, b_ptr+packlength, sizeof(char*));
   size_t a_len= get_length(a_ptr), b_len= get_length(b_ptr);
+  DBUG_ASSERT(blob1 || !a_len);
+  DBUG_ASSERT(blob2 || !b_len);
+  if (!blob1) { blob1= (uchar *) ""; a_len= 0; }
+  if (!blob2) { blob2= (uchar *) ""; b_len= 0; }
   return cmp(blob1, (uint32)a_len, blob2, (uint32)b_len);
 }
 
@@ -9074,10 +9151,14 @@ uint Field_blob::get_key_image_itRAW(const uchar *ptr_arg, uchar *buff,
 {
   size_t blob_length= get_length(ptr_arg);
   const uchar *blob= get_ptr(ptr_arg);
-  size_t local_char_length= length / mbmaxlen();
-  local_char_length= field_charset()->charpos(blob, blob + blob_length,
-                                              local_char_length);
-  set_if_smaller(blob_length, local_char_length);
+  if (blob_length > 0)
+  {
+    size_t local_char_length= length / mbmaxlen();
+    DBUG_ASSERT(blob);
+    local_char_length= field_charset()->charpos(blob, blob + blob_length,
+                                                local_char_length);
+    set_if_smaller(blob_length, local_char_length);
+  }
 
   if (length > blob_length)
   {
@@ -9105,9 +9186,12 @@ void Field_blob::set_key_image(const uchar *buff,uint length)
 
 int Field_blob::key_cmp(const uchar *key_ptr, uint max_key_length) const
 {
+  DBUG_ASSERT(key_ptr);
   uchar *blob1;
   size_t blob_length=get_length(ptr);
   memcpy(&blob1, ptr+packlength, sizeof(char*));
+  DBUG_ASSERT(blob1 || !blob_length);
+  if (!blob1) { blob1= (uchar *) ""; blob_length= 0; }
   CHARSET_INFO *cs= charset();
   size_t local_char_length= max_key_length / cs->mbmaxlen;
   local_char_length= cs->charpos(blob1, blob1+blob_length,
@@ -9354,7 +9438,7 @@ bool Field_blob::is_equal(const Column_definition &new_field) const
   return (new_field.type_handler() == type_handler() &&
           !new_field.compression_method() == !compression_method() &&
           new_field.pack_length == pack_length() &&
-          !compare_collations(new_field.charset, field_charset()));
+          new_field.charset->eq_collation(field_charset()));
 }
 
 
@@ -9507,7 +9591,7 @@ int Field_enum::store(const char *from,size_t length,CHARSET_INFO *cs)
       /* This is for reading numbers with LOAD DATA INFILE */
       char *end;
       tmp=(uint) cs->strntoul(from,length,10,&end,&err);
-      if (err || end != from + length || tmp > m_typelib->count)
+      if (err || end != from + length || !tmp || tmp > m_typelib->count)
       {
 	tmp=0;
 	set_warning(WARN_DATA_TRUNCATED, 1);
@@ -9851,7 +9935,7 @@ bool Field_enum::is_equal(const Column_definition &new_field) const
     type, charset and have the same underlying length.
   */
   if (new_field.type_handler() != type_handler() ||
-      compare_collations(new_field.charset, field_charset()) ||
+      !new_field.charset->eq_collation(field_charset()) ||
       new_field.pack_length != pack_length())
     return false;
 
@@ -9958,7 +10042,7 @@ Field_enum::can_optimize_range_or_keypart_ref(const Item_bool_func *cond,
   case REAL_RESULT:
     return Data_type_compatibility::OK;
   case STRING_RESULT:
-    return (!compare_collations(charset(), cond->compare_collation()) ?
+    return (charset()->eq_collation(cond->compare_collation()) ?
             Data_type_compatibility::OK :
             Data_type_compatibility::INCOMPATIBLE_COLLATION);
   case ROW_RESULT:
@@ -11824,7 +11908,7 @@ Virtual_column_info* Virtual_column_info::clone(THD *thd)
     return NULL;
   if (expr)
   {
-    dst->expr= expr->build_clone(thd);
+    dst->expr= expr->deep_copy_with_checks(thd);
     if (!dst->expr)
       return NULL;
   }

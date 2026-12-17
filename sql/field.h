@@ -655,10 +655,8 @@ public:
   bool fix_session_expr(THD *thd);
   bool cleanup_session_expr();
   bool fix_and_check_expr(THD *thd, TABLE *table);
-  inline bool is_equal(const Virtual_column_info* vcol) const;
-  /* Same as is_equal() but for comparing with different table */
-  bool is_equivalent(THD *thd, TABLE_SHARE *share, TABLE_SHARE *vcol_share,
-                            const Virtual_column_info* vcol, bool &error) const;
+  bool check_access(THD *thd);
+  inline bool is_equal(const Virtual_column_info* vcol, bool cmp_names) const;
   inline void print(String*);
 };
 
@@ -800,8 +798,9 @@ public:
    */
   virtual void set_max()
   { DBUG_ASSERT(0); }
-  virtual bool is_max()
+  virtual bool is_max(const uchar *ptr_arg) const
   { DBUG_ASSERT(0); return false; }
+  bool is_max() const { return is_max(ptr); }
 
   uchar		*ptr;			// Position to field in record
 
@@ -949,7 +948,7 @@ public:
   */
   virtual bool memcpy_field_possible(const Field *from) const= 0;
   virtual bool make_empty_rec_store_default_value(THD *thd, Item *item);
-  virtual void make_empty_rec_reset(THD *thd)
+  virtual void make_empty_rec_reset()
   {
     reset();
   }
@@ -1588,7 +1587,14 @@ public:
   {
     ptr=ADD_TO_PTR(ptr,ptr_diff, uchar*);
     if (null_ptr)
+    {
       null_ptr=ADD_TO_PTR(null_ptr,ptr_diff,uchar*);
+      if (table)
+      {
+        DBUG_ASSERT(null_ptr < ptr);
+        DBUG_ASSERT(ptr - null_ptr <= (int)table->s->rec_buff_length);
+      }
+    }
   }
 
   /*
@@ -2902,7 +2908,7 @@ public:
     return unpack_int64(to, from, from_end);
   }
   void set_max() override;
-  bool is_max() override;
+  bool is_max(const uchar *ptr_arg) const override;
   ulonglong get_max_int_value() const override
   {
     return unsigned_flag ? 0xFFFFFFFFFFFFFFFFULL : 0x7FFFFFFFFFFFFFFFULL;
@@ -3482,7 +3488,7 @@ public:
     return memcmp(a_ptr, b_ptr, pack_length());
   }
   void set_max() override;
-  bool is_max() override;
+  bool is_max(const uchar *ptr_arg) const override;
   my_time_t get_timestamp(const uchar *pos, ulong *sec_part) const override;
   bool val_native(Native *to) override;
   uint size_of() const override { return sizeof *this; }
@@ -4238,6 +4244,7 @@ public:
                    unireg_check_arg, field_name_arg, collation),
      length_bytes(length_bytes_arg)
   {
+    DBUG_ASSERT(len_arg <= MAX_FIELD_VARCHARLENGTH);
     share->varchar_fields++;
   }
   Field_varstring(uint32 len_arg,bool maybe_null_arg,
@@ -4247,6 +4254,7 @@ public:
                    NONE, field_name_arg, collation),
      length_bytes(len_arg < 256 ? 1 :2)
   {
+    DBUG_ASSERT(len_arg <= MAX_FIELD_VARCHARLENGTH);
     share->varchar_fields++;
   }
 
@@ -4381,6 +4389,7 @@ private:
   { DBUG_ASSERT(0); return 0; }
   using Field_varstring::key_cmp;
   Binlog_type_info binlog_type_info() const override;
+  Field *make_new_field(MEM_ROOT *root, TABLE *new_table, bool keep_type) override;
 };
 
 
@@ -4822,6 +4831,7 @@ private:
     override
   { DBUG_ASSERT(0); return 0; }
   Binlog_type_info binlog_type_info() const override;
+  Field *make_new_field(MEM_ROOT *root, TABLE *new_table, bool keep_type) override;
 };
 
 
@@ -4886,12 +4896,12 @@ public:
   }
   bool memcpy_field_possible(const Field *from) const override
   { return false; }
-  void make_empty_rec_reset(THD *) override
+  void make_empty_rec_reset() override
   {
     if (flags & NOT_NULL_FLAG)
     {
       set_notnull();
-      store((longlong) 1, true);
+      store(1LL, true);
     }
     else
       reset();
@@ -4968,9 +4978,9 @@ public:
     {
       flags=(flags & ~ENUM_FLAG) | SET_FLAG;
     }
-  void make_empty_rec_reset(THD *thd) override
+  void make_empty_rec_reset() override
   {
-    Field::make_empty_rec_reset(thd);
+    Field::make_empty_rec_reset();
   }
 
   int  store_field(Field *from) override { return from->save_in_field(this); }
@@ -5271,7 +5281,7 @@ public:
   */
   ulonglong length;
   CHARSET_INFO *charset;
-  uint32 pack_flag;
+  uint32 pack_flag;                /* Bitmap of FIELDFLAG_* flags */
   decimal_digits_t decimals;
   Field::utype unireg_check;
   Column_definition_attributes()
@@ -5998,6 +6008,7 @@ bool check_expression(Virtual_column_info *vcol, const Lex_ident_column &name,
 #define FIELDFLAG_GEOM			2048U   // mangled with decimals!
 
 #define FIELDFLAG_TREAT_BIT_AS_CHAR     4096U   /* use Field_bit_as_char */
+#define FIELDFLAG_FRM_HEX_ENCODED_TYPELIB 4096U // mangled with *_BIT_AS_CHAR
 #define FIELDFLAG_LONG_DECIMAL          8192U
 #define FIELDFLAG_NO_DEFAULT		16384U  /* sql */
 #define FIELDFLAG_MAYBE_NULL		32768U	// sql
@@ -6030,17 +6041,21 @@ bool check_expression(Virtual_column_info *vcol, const Lex_ident_column &name,
 #define f_visibility(x)         (static_cast<field_visibility_t> ((x) & INVISIBLE_MAX_BITS))
 
 inline
-ulonglong TABLE::vers_end_id() const
+ulonglong TABLE::vers_end_id(const uchar *record_arg) const
 {
   DBUG_ASSERT(versioned(VERS_TRX_ID));
-  return static_cast<ulonglong>(vers_end_field()->val_int());
+  DBUG_ASSERT(dynamic_cast<Field_longlong*>(vers_end_field()));
+  const uchar *ptr= vers_end_field()->ptr_in_record(record_arg);
+  return static_cast<ulonglong>(sint8korr(ptr));
 }
 
 inline
-ulonglong TABLE::vers_start_id() const
+ulonglong TABLE::vers_start_id(const uchar *record_arg) const
 {
   DBUG_ASSERT(versioned(VERS_TRX_ID));
-  return static_cast<ulonglong>(vers_start_field()->val_int());
+  DBUG_ASSERT(dynamic_cast<Field_longlong*>(vers_start_field()));
+  const uchar *ptr= vers_start_field()->ptr_in_record(record_arg);
+  return static_cast<ulonglong>(sint8korr(ptr));
 }
 
 inline

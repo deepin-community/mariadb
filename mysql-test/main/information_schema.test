@@ -1,6 +1,7 @@
 # This test  uses grants, which can't get tested for embedded server
 -- source include/not_embedded.inc
 -- source include/have_perfschema.inc
+-- source include/have_profiling.inc
 
 # check that CSV engine was compiled in, as the result of the test depends
 # on the presence of the log tables (which are CSV-based).
@@ -1338,7 +1339,7 @@ where state='User sleep' and
 info='select * from information_schema.tables where 1=sleep(100000)';
 --source include/wait_condition.inc
 connection conn1;
---error 2013,ER_CONNECTION_KILLED
+--error 2013,2026,ER_CONNECTION_KILLED
 reap;
 connection default;
 disconnect conn1;
@@ -1362,7 +1363,7 @@ where state='User sleep' and
 info='select * from information_schema.columns where 1=sleep(100000)';
 --source include/wait_condition.inc
 connection conn1;
---error 2013,ER_CONNECTION_KILLED
+--error 2013,2026,ER_CONNECTION_KILLED
 reap;
 connection default;
 disconnect conn1;

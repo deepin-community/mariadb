@@ -100,7 +100,7 @@ static inline bool
 cmp_db_names(const Lex_ident_db &db1_name, const Lex_ident_db &db2_name)
 {
   return (db1_name.length == 0 && db2_name.length == 0) ||
-         db1_name.streq(db2_name);
+         db1_name.streq_safe(db2_name);
 }
 
 #ifdef HAVE_PSI_INTERFACE
@@ -534,36 +534,53 @@ static bool write_db_opt(THD *thd, const char *path,
 
   DESCRIPTION
 
+  create->default_table_charset is guaranteed to be alway set
+  Required by some callers
+
   RETURN VALUES
   0	File found
-  1	No database file or could not open it
-
+  -1	No database file (file was not found or 'empty' file was cached)
+  1     Could not open it
 */
 
-bool load_db_opt(THD *thd, const char *path, Schema_specification_st *create)
+int load_db_opt(THD *thd, const char *path, Schema_specification_st *create)
 {
   File file;
   char buf[256+DATABASE_COMMENT_MAXLEN];
   DBUG_ENTER("load_db_opt");
-  bool error=1;
+  int error= 0;
   size_t nbytes;
   myf utf8_flag= thd->get_utf8_flag();
 
-  bzero((char*) create,sizeof(*create));
-  create->default_table_charset= thd->variables.collation_server;
+  create->init();
 
   /* Check if options for this database are already in the hash */
-  if (!get_dbopt(thd, path, create))
-    DBUG_RETURN(0);
+  if (!*path || !get_dbopt(thd, path, create))
+  {
+    if (!create->default_table_charset)
+      error= -1;                                // db.opt did not exists
+    goto err1;
+  }
 
   /* Otherwise, load options from the .opt file */
   if ((file= mysql_file_open(key_file_dbopt,
                              path, O_RDONLY | O_SHARE, MYF(0))) < 0)
+  {
+    /*
+      Create an empty entry, to avoid doing an extra file open for every create
+      table.
+    */
+    put_dbopt(path, create);
+    error= -1;
     goto err1;
+  }
 
   IO_CACHE cache;
   if (init_io_cache(&cache, file, IO_SIZE, READ_CACHE, 0, 0, MYF(0)))
-    goto err2;
+  {
+    error= 1;
+    goto err2;                                  // Not cached
+  }
 
   while ((int) (nbytes= my_b_gets(&cache, (char*) buf, sizeof(buf))) > 0)
   {
@@ -584,7 +601,7 @@ bool load_db_opt(THD *thd, const char *path, Schema_specification_st *create)
            default-collation commands.
         */
         if (!(create->default_table_charset=
-        get_charset_by_csname(pos+1, MY_CS_PRIMARY, MYF(utf8_flag))) &&
+              get_charset_by_csname(pos+1, MY_CS_PRIMARY, MYF(utf8_flag))) &&
             !(create->default_table_charset=
               get_charset_by_name(pos+1, MYF(utf8_flag))))
         {
@@ -619,9 +636,10 @@ bool load_db_opt(THD *thd, const char *path, Schema_specification_st *create)
 err2:
   mysql_file_close(file, MYF(0));
 err1:
+  if (!create->default_table_charset)           // In case of error
+    create->default_table_charset= thd->variables.collation_server;
   DBUG_RETURN(error);
 }
-
 
 /*
   Retrieve database options by name. Load database options file or fetch from
@@ -649,11 +667,12 @@ err1:
     db_create_info right after that.
 
   RETURN VALUES (read NOTE!)
-    FALSE   Success
-    TRUE    Failed to retrieve options
+  0	File found
+  -1	No database file (file was not found or 'empty' file was cached)
+  1     Could not open it
 */
 
-bool load_db_opt_by_name(THD *thd, const char *db_name,
+int load_db_opt_by_name(THD *thd, const char *db_name,
                          Schema_specification_st *db_create_info)
 {
   char db_opt_path[FN_REFLEN + 1];
@@ -662,9 +681,11 @@ bool load_db_opt_by_name(THD *thd, const char *db_name,
     Pass an empty file name, and the database options file name as extension
     to avoid table name to file name encoding.
   */
-  (void) build_table_filename(db_opt_path, sizeof(db_opt_path) - 1,
-                              db_name, "", MY_DB_OPT_FILE, 0);
-
+  if (*db_name)
+    build_table_filename(db_opt_path, sizeof(db_opt_path) - 1,
+                         db_name, "", MY_DB_OPT_FILE, 0);
+  else
+    db_opt_path[0]= 0;
   return load_db_opt(thd, db_opt_path, db_create_info);
 }
 
@@ -742,6 +763,8 @@ mysql_create_db_internal(THD *thd, const Lex_ident_db &db,
     my_error(ER_DB_CREATE_EXISTS, MYF(0), db.str);
     DBUG_RETURN(-1);
   }
+  if (error_if_mysql50_prefix(db.str, ER_WRONG_DB_NAME))
+    DBUG_RETURN(-1);
 
   const DBNameBuffer dbnorm_buffer(db, lower_case_table_names);
   Lex_ident_db_normalized dbnorm(dbnorm_buffer.to_lex_cstring());

@@ -165,8 +165,6 @@ my_bool _ma_ck_delete(MARIA_HA *info, MARIA_KEY *key)
   MARIA_KEY org_key;
   DBUG_ENTER("_ma_ck_delete");
 
-  LINT_INIT_STRUCT(org_key);
-
   alloc_on_stack(*info->stack_end_ptr, key_buff, buff_alloced,
                  key->keyinfo->max_store_length);
   if (!key_buff)
@@ -1335,6 +1333,9 @@ err:
   @retval #  How many chars was removed
 */
 
+#if defined(_MSC_VER) && defined(_M_X64) && _MSC_VER >= 1930 && _MSC_VER < 1951
+#pragma optimize("g", off)
+#endif
 static uint remove_key(MARIA_KEYDEF *keyinfo, uint page_flag, uint nod_flag,
 		       uchar *keypos, uchar *lastkey,
 		       uchar *page_end, my_off_t *next_block,
@@ -1475,6 +1476,9 @@ static uint remove_key(MARIA_KEYDEF *keyinfo, uint page_flag, uint nod_flag,
   DBUG_RETURN((uint) s_length);
 } /* remove_key */
 
+#if defined(_MSC_VER) && defined(_M_X64) && _MSC_VER >= 1930 && _MSC_VER < 1951
+#pragma optimize("", on)
+#endif
 
 /****************************************************************************
   Logging of redos

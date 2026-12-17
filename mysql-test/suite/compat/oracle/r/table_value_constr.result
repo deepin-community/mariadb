@@ -247,16 +247,16 @@ except
 select 1,2
 union values (1,2);
 1	2
-1	2
 3	4
+1	2
 values (1,2),(3,4)
 except
 values (1,2)
 union
 values (1,2);
 1	2
-1	2
 3	4
+1	2
 values (1,2),(3,4)
 except
 values (1,2)
@@ -278,16 +278,16 @@ select 1,2
 union all
 values (1,2);
 1	2
-1	2
 3	4
+1	2
 values (1,2),(3,4)
 except
 values (1,2)
 union all
 values (1,2);
 1	2
-1	2
 3	4
+1	2
 values (1,2),(3,4)
 except
 values (1,2)

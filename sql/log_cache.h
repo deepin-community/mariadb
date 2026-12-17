@@ -100,6 +100,11 @@ public:
     incident= TRUE;
   }
 
+  void clear_incident(void)
+  {
+    incident= FALSE;
+  }
+
   bool has_incident(void) const
   {
     return(incident);
@@ -124,6 +129,13 @@ public:
     incident= FALSE;
     before_stmt_pos= MY_OFF_T_UNDEF;
     DBUG_ASSERT(empty());
+  }
+
+  void truncate_cache_file()
+  {
+    DBUG_ASSERT(empty());
+    if (cache_log.file != -1)
+      truncate_io_cache(&cache_log);
   }
 
   my_off_t get_byte_position() const
@@ -353,7 +365,7 @@ private:
 
   /*
     It truncates the cache to a certain position. This includes deleting the
-    pending event.
+    pending event. Note that file size does not change.
    */
   void truncate(my_off_t pos, bool reset_cache=0)
   {

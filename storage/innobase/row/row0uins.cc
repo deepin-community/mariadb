@@ -24,6 +24,7 @@ Fresh insert undo
 Created 2/25/1997 Heikki Tuuri
 *******************************************************/
 
+#define MYSQL_SERVER
 #include "row0uins.h"
 #include "dict0dict.h"
 #include "dict0stats.h"
@@ -43,6 +44,7 @@ Created 2/25/1997 Heikki Tuuri
 #include "log0log.h"
 #include "fil0fil.h"
 #include <mysql/service_thd_mdl.h>
+#include "sql_class.h"
 
 /*************************************************************************
 IMPORTANT NOTE: Any operation that generates redo MUST check that there
@@ -66,7 +68,7 @@ row_undo_ins_remove_clust_rec(
 {
 	dberr_t		err;
 	ulint		n_tries	= 0;
-	mtr_t		mtr;
+	mtr_t		mtr{node->trx};
 	dict_index_t*	index	= node->pcur.index();
 	table_id_t table_id = 0;
 	const bool dict_locked = node->trx->dict_operation_lock_mode;
@@ -166,14 +168,9 @@ restart:
 					dict_sys.unlock();
 				}
 				table = nullptr;
-				if (!mdl_ticket);
-				else if (MDL_context* mdl_context =
-					 static_cast<MDL_context*>(
-						 thd_mdl_context(
-							 node->trx->
-							 mysql_thd))) {
-					mdl_context->release_lock(
-						mdl_ticket);
+				if (mdl_ticket) {
+					node->trx->mysql_thd->mdl_context
+						.release_lock(mdl_ticket);
 					mdl_ticket = nullptr;
 				}
 			}
@@ -239,8 +236,7 @@ func_exit:
 	btr_pcur_commit_specify_mtr(&node->pcur, &mtr);
 
 	if (UNIV_LIKELY_NULL(table)) {
-		dict_table_close(table, dict_locked,
-				 node->trx->mysql_thd, mdl_ticket);
+		dict_table_close(table, node->trx->mysql_thd, mdl_ticket);
 	}
 
 	return(err);
@@ -262,7 +258,7 @@ row_undo_ins_remove_sec_low(
 {
 	btr_pcur_t		pcur;
 	dberr_t			err	= DB_SUCCESS;
-	mtr_t			mtr;
+	mtr_t			mtr{thr_get_trx(thr)};
 	const bool		modify_leaf = mode == BTR_MODIFY_LEAF;
 
 	pcur.btr_cur.page_cur.index = index;
@@ -435,11 +431,11 @@ close_table:
 		would probably be better to just drop all temporary
 		tables (and temporary undo log records) of the current
 		connection, instead of doing this rollback. */
-		dict_table_close(node->table, dict_locked);
+		node->table->release();
 		node->table = NULL;
 		return false;
 	} else {
-		ut_ad(!node->table->skip_alter_undo);
+		ut_ad(node->table->skip_alter_undo != dict_table_t::NO_UNDO);
 		clust_index = dict_table_get_first_index(node->table);
 
 		if (clust_index != NULL) {
@@ -597,7 +593,7 @@ row_undo_ins(
 			err = row_undo_ins_remove_clust_rec(node);
 		}
 
-		if (err == DB_SUCCESS && node->table->stat_initialized) {
+		if (err == DB_SUCCESS && node->table->stat_initialized()) {
 			/* Not protected by dict_sys.latch
 			or table->stats_mutex_lock() for
 			performance reasons, we would rather get garbage
@@ -627,8 +623,7 @@ row_undo_ins(
 		break;
 	}
 
-	dict_table_close(node->table, dict_locked);
-
+	node->table->release();
 	node->table = NULL;
 
 	return(err);

@@ -77,6 +77,7 @@ bool have_lock_wait_timeout = false;
 bool have_galera_enabled = false;
 bool have_multi_threaded_slave = false;
 bool have_gtid_slave = false;
+bool innobase_data_file_path_allocated= false;
 
 /* Kill long selects */
 static mysql_mutex_t kill_query_thread_mutex;
@@ -87,6 +88,25 @@ static mysql_cond_t kill_query_thread_stop;
 bool sql_thread_started = false;
 char *mysql_slave_position = NULL;
 char *mysql_binlog_position = NULL;
+/*
+  MDEV-38147: the exact binary log file name that
+  write_current_binlog_file() rotated to and shipped into the backup under
+  --galera-info. Remembered here so that write_binlog_info() records the very
+  same file name in xtrabackup_binlog_info, i.e. the file the SST joiner looks
+  for is guaranteed to be the file that was actually sent (no rotation race).
+*/
+char *mysql_binlog_file = NULL;
+/*
+  Position and GTID of that shipped binary log, captured together with
+  mysql_binlog_file at flush time (see write_current_binlog_file()). Used by
+  write_binlog_info() so that, if a rotation intervenes, the whole coordinate
+  tuple it records stays consistent with the file that was actually shipped -
+  which matters for a manual --galera-info backup used as a replication seed,
+  not only for the SST joiner (which reads just the file name).
+*/
+static char *mysql_binlog_file_pos = NULL;
+static char *mysql_binlog_file_gtid_executed = NULL;
+static char *mysql_binlog_file_gtid_current_pos = NULL;
 char *buffer_pool_filename = NULL;
 
 /* History on server */
@@ -147,7 +167,7 @@ xb_mysql_connect()
 	char mysql_port_str[std::numeric_limits<int>::digits10 + 3];
 	const char *user= opt_user ? opt_user : get_os_user();
 
-	sprintf(mysql_port_str, "%d", opt_port);
+	snprintf(mysql_port_str, sizeof(mysql_port_str), "%d", opt_port);
 
 	if (connection == NULL) {
 		msg("Failed to init MariaDB struct: %s.",
@@ -347,6 +367,30 @@ read_mysql_one_value(MYSQL *mysql, const char *query)
   return read_mysql_one_value(mysql, query, 0/*offset*/, 1/*total columns*/);
 }
 
+/** Poll InnoDB's durably flushed redo LSN from the running server.
+Log copier uses this as its parse limit; it never accepts a redo log
+record whose end exceeds this LSN
+@param connection MariaDB client connection
+@retval 0 on failure, lsn on success */
+uint64_t get_log_flushed_lsn(MYSQL *connection) noexcept
+{
+  if (!connection)
+    return 0;
+
+  uint64_t lsn= 0;
+  MYSQL_RES *res= xb_mysql_query(connection,
+                                 "SHOW STATUS LIKE 'Innodb_lsn_flushed'",
+                                 true, false);
+   if (!res)
+     return 0;
+
+   if (MYSQL_ROW row= mysql_fetch_row(res))
+     if (row[1])
+       lsn= strtoull(row[1], nullptr, 10);
+   mysql_free_result(res);
+  return lsn;
+}
+
 
 static
 bool
@@ -500,21 +544,19 @@ bool get_mysql_vars(MYSQL *connection)
   }
 
   if (innodb_data_file_path_var && *innodb_data_file_path_var)
-    innobase_data_file_path= my_strdup(PSI_NOT_INSTRUMENTED,
-                                       innodb_data_file_path_var, MYF(MY_FAE));
+    innobase_data_file_path= my_once_strdup(innodb_data_file_path_var,
+                                            MYF(MY_FAE));
 
   if (innodb_data_home_dir_var)
-    innobase_data_home_dir= my_strdup(PSI_NOT_INSTRUMENTED,
-                                      innodb_data_home_dir_var, MYF(MY_FAE));
+    innobase_data_home_dir= my_once_strdup(innodb_data_home_dir_var,
+                                           MYF(MY_FAE));
 
   if (innodb_log_group_home_dir_var && *innodb_log_group_home_dir_var)
-    srv_log_group_home_dir= my_strdup(PSI_NOT_INSTRUMENTED,
-                                      innodb_log_group_home_dir_var,
-                                      MYF(MY_FAE));
+    srv_log_group_home_dir= my_once_strdup(innodb_log_group_home_dir_var,
+                                           MYF(MY_FAE));
 
   if (innodb_undo_directory_var && *innodb_undo_directory_var)
-    srv_undo_dir= my_strdup(PSI_NOT_INSTRUMENTED, innodb_undo_directory_var,
-                            MYF(MY_FAE));
+    srv_undo_dir= my_once_strdup(innodb_undo_directory_var, MYF(MY_FAE));
 
   if (innodb_log_file_size_var)
   {
@@ -536,10 +578,7 @@ bool get_mysql_vars(MYSQL *connection)
   }
 
   if (aria_log_dir_path_var)
-  {
-    aria_log_dir_path= my_strdup(PSI_NOT_INSTRUMENTED,
-                                 aria_log_dir_path_var, MYF(MY_FAE));
-  }
+    aria_log_dir_path= my_once_strdup(aria_log_dir_path_var, MYF(MY_FAE));
 
   if (page_zip_level_var != NULL)
   {
@@ -557,18 +596,43 @@ out:
   return (ret);
 }
 
+
 static
 bool
 select_incremental_lsn_from_history(lsn_t *incremental_lsn)
 {
 	MYSQL_RES *mysql_result;
 	char query[1000];
-	char buf[100];
+	char buf[NAME_LEN*2+3];
+
+	size_t opt_incremental_history_name_len= 0;
+	size_t opt_incremental_history_uuid_len= 0;
+
+	if (opt_incremental_history_name)
+		opt_incremental_history_name_len=
+                  strlen(opt_incremental_history_name);
+
+	if (opt_incremental_history_uuid)
+		opt_incremental_history_uuid_len=
+                  strlen(opt_incremental_history_uuid);
+
+	if (opt_incremental_history_name_len*2 > sizeof(buf))
+		die("Incremental history table name '%s' is too long.",
+		    opt_incremental_history_name);
+
+	if (opt_incremental_history_uuid_len*2 > sizeof(buf))
+		die("Incremental history uuid '%s' is too long.",
+		    opt_incremental_history_uuid);
+
+	if (opt_incremental_history_name && opt_incremental_history_name[0]
+	    && opt_incremental_history_uuid && opt_incremental_history_uuid[0])
+		die("It is allowed to use either --incremental-history-name "
+		    "or --incremental-history-uuid, but not both.");
 
 	if (opt_incremental_history_name) {
 		mysql_real_escape_string(mysql_connection, buf,
 				opt_incremental_history_name,
-				(unsigned long)strlen(opt_incremental_history_name));
+				(unsigned long) opt_incremental_history_name_len);
 		snprintf(query, sizeof(query),
 			"SELECT innodb_to_lsn "
 			"FROM " XB_HISTORY_TABLE " "
@@ -577,11 +641,10 @@ select_incremental_lsn_from_history(lsn_t *incremental_lsn)
 			"ORDER BY innodb_to_lsn DESC LIMIT 1",
 			buf);
 	}
-
-	if (opt_incremental_history_uuid) {
+	else if (opt_incremental_history_uuid) {
 		mysql_real_escape_string(mysql_connection, buf,
 				opt_incremental_history_uuid,
-				(unsigned long)strlen(opt_incremental_history_uuid));
+				(unsigned long) opt_incremental_history_uuid_len);
 		snprintf(query, sizeof(query),
 			"SELECT innodb_to_lsn "
 			"FROM " XB_HISTORY_TABLE " "
@@ -591,6 +654,8 @@ select_incremental_lsn_from_history(lsn_t *incremental_lsn)
 			buf);
 	}
 
+	/* xb_mysql_query(..,.., true) will die on error, so
+	mysql_result can't be nullptr */
 	mysql_result = xb_mysql_query(mysql_connection, query, true);
 
 	ut_ad(mysql_num_fields(mysql_result) == 1);
@@ -907,7 +972,7 @@ lock_for_backup_stage_flush(MYSQL *connection) {
 	if (opt_kill_long_queries_timeout) {
 		start_query_killer();
 	}
-	xb_mysql_query(connection, "BACKUP STAGE FLUSH", true);
+	xb_mysql_query(connection, "BACKUP STAGE FLUSH", false);
 	if (opt_kill_long_queries_timeout) {
 		stop_query_killer();
 	}
@@ -919,7 +984,7 @@ lock_for_backup_stage_block_ddl(MYSQL *connection) {
 	if (opt_kill_long_queries_timeout) {
 		start_query_killer();
 	}
-	xb_mysql_query(connection, "BACKUP STAGE BLOCK_DDL", true);
+	xb_mysql_query(connection, "BACKUP STAGE BLOCK_DDL", false);
 	DBUG_MARIABACKUP_EVENT("after_backup_stage_block_ddl", {});
 	if (opt_kill_long_queries_timeout) {
 		stop_query_killer();
@@ -932,7 +997,7 @@ lock_for_backup_stage_commit(MYSQL *connection) {
 	if (opt_kill_long_queries_timeout) {
 		start_query_killer();
 	}
-	xb_mysql_query(connection, "BACKUP STAGE BLOCK_COMMIT", true);
+	xb_mysql_query(connection, "BACKUP STAGE BLOCK_COMMIT", false);
 	DBUG_MARIABACKUP_EVENT("after_backup_stage_block_commit", {});
 	if (opt_kill_long_queries_timeout) {
 		stop_query_killer();
@@ -943,12 +1008,12 @@ lock_for_backup_stage_commit(MYSQL *connection) {
 bool backup_lock(MYSQL *con, const char *table_name) {
 	static const std::string backup_lock_prefix("BACKUP LOCK ");
 	std::string backup_lock_query = backup_lock_prefix + table_name;
-	xb_mysql_query(con, backup_lock_query.c_str(), true);
+	xb_mysql_query(con, backup_lock_query.c_str(), false);
 	return true;
 }
 
 bool backup_unlock(MYSQL *con) {
-	xb_mysql_query(con, "BACKUP UNLOCK", true);
+	xb_mysql_query(con, "BACKUP UNLOCK", false);
 	return true;
 }
 
@@ -962,6 +1027,8 @@ get_tables_in_use(MYSQL *con) {
 		msg("Table %s is in use", tk.c_str());
 		result.insert(std::move(tk));
 	}
+        if (q_res)
+          mysql_free_result(q_res);
 	return result;
 }
 
@@ -1482,6 +1549,23 @@ write_galera_info(ds_ctxt *datasink, MYSQL *connection)
       domain_id ? domain_id : domain_id55);
   }
 
+  /*
+    MDEV-38147: Flush and copy the donor's current binary log into
+    the backup so that it is shipped to the SST joiner.
+
+    A new joiner discards this file and starts a fresh binary log seeded from
+    the storage-engine checkpoint (see wsrep_seed_binlog_gtid_state() in
+    sql/log.cc and the joiner code in scripts/wsrep_sst_mariabackup.sh), which
+    avoids error 1950 with gtid_strict_mode=ON. The file is still shipped for
+    backward compatibility with an old joiner that expects it, and so that a
+    new joiner can deterministically identify and remove exactly the file that
+    was sent instead of colliding with it.
+
+    write_current_binlog_file() remembers the rotated file name in
+    mysql_binlog_file so that write_binlog_info() records the same file in
+    xtrabackup_binlog_info - closing the old race where a concurrent rotation
+    could make the shipped file and the recorded file diverge.
+  */
   if (result)
     write_current_binlog_file(datasink, connection);
 
@@ -1492,7 +1576,9 @@ write_galera_info(ds_ctxt *datasink, MYSQL *connection)
       domain_id ? domain_id : domain_id55);
 
 cleanup:
+  free_mysql_variables(vars);
   free_mysql_variables(status);
+  free_mysql_variables(value);
 
   return(result);
 }
@@ -1500,13 +1586,25 @@ cleanup:
 
 /*********************************************************************//**
 Flush and copy the current binary log file into the backup,
-if GTID is enabled */
+if GTID is enabled.
+
+MDEV-38147: the file name that FLUSH BINARY LOGS rotates to is
+remembered in the global mysql_binlog_file. write_binlog_info() then records
+that exact name in xtrabackup_binlog_info, so the file the SST joiner looks
+for is guaranteed to be the file that was shipped. Previously the shipped file
+(determined here) and the recorded file (determined independently later by
+write_binlog_info()) were read by two separate SHOW MASTER STATUS calls; a
+binary log rotation happening in between made them diverge and the wrong file
+was sent. */
 bool
 write_current_binlog_file(ds_ctxt *datasink, MYSQL *connection)
 {
 	char *executed_gtid_set = NULL;
 	char *gtid_binlog_state = NULL;
+	char *gtid_current_pos = NULL;
 	char *log_bin_file = NULL;
+	char *log_bin_pos = NULL;
+	char *log_bin_gtid_executed = NULL;
 	char *log_bin_dir = NULL;
 	bool gtid_exists;
 	bool result = true;
@@ -1517,13 +1615,18 @@ write_current_binlog_file(ds_ctxt *datasink, MYSQL *connection)
 		{NULL, NULL}
 	};
 
+	/* Capture the shipped file's coordinates together, right after the flush,
+	so they describe exactly the file that is copied below. */
 	mysql_variable status_after_flush[] = {
 		{"File", &log_bin_file},
+		{"Position", &log_bin_pos},
+		{"Executed_Gtid_Set", &log_bin_gtid_executed},
 		{NULL, NULL}
 	};
 
 	mysql_variable vars[] = {
 		{"gtid_binlog_state", &gtid_binlog_state},
+		{"gtid_current_pos", &gtid_current_pos},
 		{"log_bin_basename", &log_bin_dir},
 		{NULL, NULL}
 	};
@@ -1553,19 +1656,38 @@ write_current_binlog_file(ds_ctxt *datasink, MYSQL *connection)
 			log_bin_dir = strdup("./");
 		}
 
+		if (log_bin_dir == NULL || log_bin_file == NULL) {
+			msg("Failed to get master binlog coordinates from "
+				"SHOW MASTER STATUS");
+			result = false;
+			goto cleanup;
+		}
+
+		/*
+		  Remember the file we just rotated to (before any further
+		  rotation can happen), together with its position and GTID, so
+		  that write_binlog_info() records this very file - and a matching
+		  position/GTID - in xtrabackup_binlog_info, and the joiner looks
+		  for exactly the file that is shipped below.
+		*/
+		free(mysql_binlog_file);
+		mysql_binlog_file = strdup(log_bin_file);
+		free(mysql_binlog_file_pos);
+		mysql_binlog_file_pos =
+			log_bin_pos ? strdup(log_bin_pos) : NULL;
+		free(mysql_binlog_file_gtid_executed);
+		mysql_binlog_file_gtid_executed =
+			log_bin_gtid_executed ? strdup(log_bin_gtid_executed) : NULL;
+		free(mysql_binlog_file_gtid_current_pos);
+		mysql_binlog_file_gtid_current_pos =
+			gtid_current_pos ? strdup(gtid_current_pos) : NULL;
+
 		dirname_part(log_bin_dir, log_bin_dir, &log_bin_dir_length);
 
 		/* strip final slash if it is not the only path component */
 		if (log_bin_dir_length > 1 &&
 		    log_bin_dir[log_bin_dir_length - 1] == FN_LIBCHAR) {
 			log_bin_dir[log_bin_dir_length - 1] = 0;
-		}
-
-		if (log_bin_dir == NULL || log_bin_file == NULL) {
-			msg("Failed to get master binlog coordinates from "
-				"SHOW MASTER STATUS");
-			result = false;
-			goto cleanup;
 		}
 
 		snprintf(filepath, sizeof(filepath), "%s%c%s",
@@ -1589,11 +1711,15 @@ bool
 write_binlog_info(ds_ctxt *datasink, MYSQL *connection)
 {
 	char *filename = NULL;
+	const char *out_filename;
+	const char *out_position;
+	const char *out_gtid_executed;
+	const char *out_gtid_current_pos;
 	char *position = NULL;
 	char *gtid_mode = NULL;
 	char *gtid_current_pos = NULL;
 	char *gtid_executed = NULL;
-	char *gtid = NULL;
+	const char *gtid = NULL;
 	bool result;
 	bool mysql_gtid;
 	bool mariadb_gtid;
@@ -1621,25 +1747,53 @@ write_binlog_info(ds_ctxt *datasink, MYSQL *connection)
 		goto cleanup;
 	}
 
-	mysql_gtid = ((gtid_mode != NULL) && (strcmp(gtid_mode, "ON") == 0));
-	mariadb_gtid = (gtid_current_pos != NULL);
+	/*
+	  MDEV-38147: if write_current_binlog_file() already rotated
+	  and shipped a binary log under --galera-info, record that exact file
+	  name here rather than whatever SHOW MASTER STATUS reports now. The two
+	  are normally identical, but a binary log rotation between the two
+	  SHOW MASTER STATUS calls would otherwise make mariadb_backup_binlog_info
+	  name a file different from the one that was shipped, so the SST joiner
+	  would look for a file that is not there. Use a separate pointer so the
+	  string owned by the status[] array is still freed at cleanup.
+	*/
+	out_filename = filename;
+	out_position = position;
+	out_gtid_executed = gtid_executed;
+	out_gtid_current_pos = gtid_current_pos;
+	if (mysql_binlog_file != NULL && strcmp(filename, mysql_binlog_file)) {
+		msg("Binary log rotated to '%s' after '%s' was shipped; recording "
+		    "the shipped file and its coordinates in "
+		    MB_BINLOG_INFO, filename, mysql_binlog_file);
+		/* Record the whole tuple from the shipped file, not just its name,
+		so file/position/GTID stay consistent (the position and GTID from
+		the SHOW MASTER STATUS above belong to the current, newer file). */
+		out_filename = mysql_binlog_file;
+		out_position = mysql_binlog_file_pos;
+		out_gtid_executed = mysql_binlog_file_gtid_executed;
+		out_gtid_current_pos = mysql_binlog_file_gtid_current_pos;
+	}
 
-	gtid = (gtid_executed != NULL ? gtid_executed : gtid_current_pos);
+	mysql_gtid = ((gtid_mode != NULL) && (strcmp(gtid_mode, "ON") == 0));
+	mariadb_gtid = (out_gtid_current_pos != NULL);
+
+	gtid = (out_gtid_executed != NULL ? out_gtid_executed
+					  : out_gtid_current_pos);
 
 	if (mariadb_gtid || mysql_gtid) {
 		ut_a(asprintf(&mysql_binlog_position,
 			"filename '%s', position '%s', "
 			"GTID of the last change '%s'",
-			filename, position, gtid) != -1);
+			out_filename, out_position, gtid) != -1);
 		result = datasink->backup_file_printf(MB_BINLOG_INFO,
-					    "%s\t%s\t%s\n", filename, position,
+					    "%s\t%s\t%s\n", out_filename, out_position,
 					    gtid);
 	} else {
 		ut_a(asprintf(&mysql_binlog_position,
 			"filename '%s', position '%s'",
-			filename, position) != -1);
+			out_filename, out_position) != -1);
 		result = datasink->backup_file_printf(MB_BINLOG_INFO,
-					    "%s\t%s\n", filename, position);
+					    "%s\t%s\n", out_filename, out_position);
 	}
 
 cleanup:
@@ -1691,7 +1845,7 @@ write_xtrabackup_info(ds_ctxt *datasink,
 	char buf_end_time[100];
 	tm tm;
 	std::ostringstream oss;
-	const char *xb_stream_name[] = {"file", "tar", "xbstream"};
+	const char *xb_stream_name[] = {"file", "mbstream"};
 
 	uuid = read_mysql_one_value(connection, "SELECT UUID()");
 	server_version = read_mysql_one_value(connection, "SELECT VERSION()");
@@ -1775,6 +1929,10 @@ write_xtrabackup_info(ds_ctxt *datasink,
 	}
 
 	xb_mysql_query(connection,
+		"ALTER TABLE IF EXISTS " XB_HISTORY_TABLE
+		" MODIFY format ENUM('file', 'tar', 'mbstream') DEFAULT NULL", false);
+
+	xb_mysql_query(connection,
 		"CREATE TABLE IF NOT EXISTS " XB_HISTORY_TABLE "("
 		"uuid VARCHAR(40) NOT NULL PRIMARY KEY,"
 		"name VARCHAR(255) DEFAULT NULL,"
@@ -1791,7 +1949,7 @@ write_xtrabackup_info(ds_ctxt *datasink,
 		"innodb_to_lsn BIGINT UNSIGNED DEFAULT NULL,"
 		"partial ENUM('Y', 'N') DEFAULT NULL,"
 		"incremental ENUM('Y', 'N') DEFAULT NULL,"
-		"format ENUM('file', 'tar', 'xbstream') DEFAULT NULL,"
+		"format ENUM('file', 'tar', 'mbstream') DEFAULT NULL,"
 		"compressed ENUM('Y', 'N') DEFAULT NULL"
 		") CHARACTER SET utf8 ENGINE=innodb", false);
 
@@ -1895,7 +2053,7 @@ bool write_backup_config_file(ds_ctxt *datasink)
 		srv_log_file_size,
 		srv_page_size,
 		srv_undo_dir,
-                (uint) srv_undo_tablespaces,
+		srv_undo_tablespaces,
 		page_zip_level,
 		innobase_buffer_pool_filename ?
 			"innodb_buffer_pool_filename=" : "",
@@ -1942,7 +2100,7 @@ void
 capture_tool_command(int argc, char **argv)
 {
 	/* capture tool name tool args */
-	tool_name = strrchr(argv[0], '/');
+	tool_name = strrchr(argv[0], IF_WIN('\\', '/'));
 	tool_name = tool_name ? tool_name + 1 : argv[0];
 
 	make_argv(tool_args, sizeof(tool_args), argc, argv);
@@ -1969,6 +2127,10 @@ backup_cleanup()
 {
 	free(mysql_slave_position);
 	free(mysql_binlog_position);
+	free(mysql_binlog_file);
+	free(mysql_binlog_file_pos);
+	free(mysql_binlog_file_gtid_executed);
+	free(mysql_binlog_file_gtid_current_pos);
 	free(buffer_pool_filename);
 
 	if (mysql_connection) {
@@ -2041,6 +2203,7 @@ ulonglong get_current_lsn(MYSQL *connection)
 {
 	static const char lsn_prefix[] = "\nLog sequence number ";
 	ulonglong lsn = 0;
+	msg("Getting InnoDB LSN");
 	if (MYSQL_RES *res = xb_mysql_query(connection,
 					    "SHOW ENGINE INNODB STATUS",
 					    true, false)) {
@@ -2054,5 +2217,10 @@ ulonglong get_current_lsn(MYSQL *connection)
 		}
 		mysql_free_result(res);
 	}
+	msg("InnoDB LSN: %llu, Flushing Logs", lsn);
+        /* Make sure that current LSN is written and flushed to disk. */
+	xb_mysql_query(connection, "FLUSH NO_WRITE_TO_BINLOG ENGINE LOGS",
+		       false, false);
+	msg("Flushed Logs");
 	return lsn;
 }

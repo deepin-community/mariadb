@@ -1,6 +1,6 @@
 /*
    Copyright (c) 2002, 2016, Oracle and/or its affiliates.
-   Copyright (c) 2011, 2024, MariaDB
+   Copyright (c) 2011, 2026, MariaDB plc.
 
    This program is free software; you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -601,8 +601,7 @@ sp_head::sp_head(MEM_ROOT *mem_root_arg, sp_package *parent,
   my_init_dynamic_array(key_memory_sp_head_main_root, &m_instr,
                         sizeof(sp_instr *), 16, 8, MYF(0));
   my_hash_init(key_memory_sp_head_main_root, &m_sptabs,
-               Lex_ident_routine::charset_info(),
-               0, 0, 0, sp_table_key, 0, 0);
+               table_alias_charset, 0, 0, 0, sp_table_key, 0, 0);
   my_hash_init(key_memory_sp_head_main_root, &m_sroutines,
                Lex_ident_routine::charset_info(),
                0, 0, 0, sp_sroutine_key, 0, 0);
@@ -905,6 +904,8 @@ sp_head::~sp_head()
   delete m_pcont;
   free_items();
 
+  deallocate_sp_instrs_mem_roots();
+
   /*
     If we have non-empty LEX stack then we just came out of parser with
     error. Now we should delete all auxilary LEXes and restore original
@@ -919,6 +920,44 @@ sp_head::~sp_head()
   sp_head::destroy(m_next_cached_sp);
 
   DBUG_VOID_RETURN;
+}
+
+
+/**
+  Iterate along a list of mem_roots created for reparsing of failed
+  SP instructions. There are as many mem_roots in this list as a number of
+  failed sp instructions.
+*/
+
+void sp_head::deallocate_sp_instrs_mem_roots()
+{
+  List_iterator_fast<MEM_ROOT> it(m_mem_roots_to_release);
+  MEM_ROOT *sp_instr_mem_root;
+
+  while ((sp_instr_mem_root= it++))
+  {
+    free_root(sp_instr_mem_root, MYF(0));
+  }
+  m_mem_roots_to_release.empty();
+}
+
+
+/**
+  Register the memory root for later deallocation
+
+  @param mem_root  the pointer to an instance of MEM_ROOT
+
+  @return false on success, true on error
+*/
+
+bool sp_head::register_instr_mem_root_for_deallocation(MEM_ROOT *mem_root)
+{
+  DBUG_ASSERT(mem_root != nullptr);
+
+  if (unlikely(mem_root == nullptr))
+    return false;
+
+  return m_mem_roots_to_release.push_back(mem_root);
 }
 
 
@@ -993,10 +1032,12 @@ sp_head::create_result_field(uint field_max_length,
                (def.pack_flag &
                 (FIELDFLAG_BLOB|FIELDFLAG_GEOM))));
 
-  if (field_name)
+  if (field_name && field_name->length)
     name= *field_name;
-  else
+  else if (m_name.length)
     name= m_name;
+  else
+    name= m_qname;
   field= def.make_field(table->s, /* TABLE_SHARE ptr */
                         table->in_use->mem_root,
                         &name);
@@ -1356,7 +1397,7 @@ sp_head::execute(THD *thd, bool merge_da_on_success)
           thd->wsrep_cs().reset_error();
           /* Reset also thd->killed if it has been set during BF abort. */
           if (killed_mask_hard(thd->killed) == KILL_QUERY)
-            thd->killed= NOT_KILLED;
+            thd->reset_killed();
           /* if failed transaction was not replayed, must return with error from here */
           if (!must_replay) err_status = 1;
         }
@@ -1437,6 +1478,9 @@ sp_head::execute(THD *thd, bool merge_da_on_success)
   DBUG_ASSERT(thd->Item_change_list::is_empty());
   old_change_list.move_elements_to(thd);
   thd->lex= old_lex;
+  DBUG_PRINT("info", ("sp_head::execute: query_id restore: old_query_id=%lld, query_id=%lld, query=%.*s",
+                         old_query_id,
+                         thd->query_id, thd->query_length(), thd->query()));
   thd->set_query_id(old_query_id);
   thd->set_query_inner(old_query);
   DBUG_ASSERT(!thd->derived_tables);
@@ -2384,6 +2428,16 @@ sp_head::bind_input_param(THD *thd,
   if (!spvar)
     DBUG_RETURN(FALSE);
 
+  if (!spvar->field_def.type_handler()->is_scalar_type() &&
+      dynamic_cast<Item_param*>(arg_item))
+  {
+    // Item_param cannot store values of non-scalar data types yet
+    my_error(ER_ILLEGAL_PARAMETER_DATA_TYPE_FOR_OPERATION, MYF(0),
+             spvar->field_def.type_handler()->name().ptr(),
+             "EXECUTE ... USING ?");
+    DBUG_RETURN(true);
+  }
+
   if (spvar->mode != sp_variable::MODE_IN)
   {
     Settable_routine_parameter *srp=
@@ -2932,10 +2986,8 @@ bool check_show_routine_access(THD *thd, sp_head *sp, bool *full_access)
                                      1, TRUE) &&
                   (tables.grant.privilege & SELECT_ACL) != NO_ACL) ||
                  /* Check if user owns the routine. */
-                 (!strcmp(sp->m_definer.user.str,
-                          thd->security_ctx->priv_user) &&
-                  !strcmp(sp->m_definer.host.str,
-                          thd->security_ctx->priv_host)) ||
+                 thd->security_ctx->is_priv_user(sp->m_definer.user,
+                                                 sp->m_definer.host) ||
                  /* Check if current role or any of the sub-granted roles
                     own the routine. */
                  (sp->m_definer.host.length == 0 &&
@@ -3121,7 +3173,7 @@ sp_head::show_create_routine(THD *thd, const Sp_handler *sph)
 
 
 /**
-  Add instruction to SP.
+  Add any instruction to SP except declaration of row type.
 
   @param instr   Instruction
 */
@@ -3130,6 +3182,38 @@ int sp_head::add_instr(sp_instr *instr)
 {
   instr->free_list= m_thd->free_list;
   m_thd->free_list= 0;
+
+  return add_instr_core(instr);
+}
+
+
+/**
+   Add instruction for %ROWTYPE declaration. Handle this SP instruction
+   specially to exclude an item created for the DEFAULT clause to be freed
+   on re-parsing of SP instruction
+
+   @param instr   SP instruction for %ROWTYPE declaration
+
+   @return false on success, true on error
+*/
+
+int sp_head::add_instr(sp_instr_cursor_copy_struct *instr)
+{
+  instr->free_list= 0;
+  m_thd->free_list= 0;
+
+  return add_instr_core(instr);
+}
+
+
+/**
+  Add instruction to SP.
+
+  @param instr   Instruction
+*/
+
+int sp_head::add_instr_core(sp_instr *instr)
+{
   /*
     Memory root of every instruction is designated for permanent
     transformations (optimizations) made on the parsed tree during
@@ -3531,7 +3615,8 @@ sp_head::merge_table_list(THD *thd, TABLE_LIST *table, LEX *lex_for_tmp_check)
   }
 
   for (; table ; table= table->next_global)
-    if (!table->derived && !table->schema_table && !table->table_function)
+    if (!table->derived && !table->schema_table && !table->table_function &&
+        table->lock_type != TL_IGNORE)
     {
       /*
         Structure of key for the multi-set is "db\0table\0alias\0".
@@ -3868,8 +3953,10 @@ bool sp_head::add_for_loop_open_cursor(THD *thd, sp_pcontext *spcont,
                                         spcont, coffset, false);
   if (instr_cfetch == NULL || add_instr(instr_cfetch))
     return true;
-  instr_cfetch->add_to_varlist(index);
-  return false;
+  const sp_rcontext_addr raddr(&sp_rcontext_handler_local, index->offset);
+  sp_fetch_target *target=
+    new (thd->mem_root) sp_fetch_target(index->name, raddr);
+  return !target || instr_cfetch->add_to_fetch_target_list(target);
 }
 
 

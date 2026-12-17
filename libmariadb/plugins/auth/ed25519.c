@@ -70,7 +70,8 @@ static int auth_ed25519_hash(MYSQL *, unsigned char *out, size_t *outlen);
 #ifndef PLUGIN_DYNAMIC
 struct st_mysql_client_plugin_AUTHENTICATION client_ed25519_client_plugin=
 #else
-struct st_mysql_client_plugin_AUTHENTICATION _mysql_client_plugin_declaration_ =
+MARIADB_CLIENT_PLUGIN_EXPORT struct st_mysql_client_plugin_AUTHENTICATION
+    _mysql_client_plugin_declaration_=
 #endif
 {
   MYSQL_CLIENT_AUTHENTICATION_PLUGIN,
@@ -115,7 +116,8 @@ static int auth_ed25519_client(MYSQL_PLUGIN_VIO *vio, MYSQL *mysql)
     return CR_SERVER_HANDSHAKE_ERR;
 
   /* Sign nonce: the crypto_sign function is part of ref10 */
-  ma_crypto_sign(signature, pk, packet, NONCE_BYTES, (unsigned char*)mysql->passwd, pwlen);
+  if (ma_crypto_sign(signature, pk, packet, NONCE_BYTES, (unsigned char*)mysql->passwd, pwlen))
+    return CR_ERROR;
 
   /* send signature to server */
   if (vio->write_packet(vio, signature, CRYPTO_BYTES))
@@ -137,7 +139,8 @@ static int auth_ed25519_hash(MYSQL *mysql __attribute__((unused)),
   *outlen= CRYPTO_PUBLICKEYBYTES;
 
 #ifndef HAVE_THREAD_LOCAL
-  crypto_sign_keypair(pk, (unsigned char*)mysql->passwd, strlen(mysql->passwd));
+  if (crypto_sign_keypair(pk, (unsigned char*)mysql->passwd, strlen(mysql->passwd)))
+    return 1;
 #endif
 
   /* use the cached value */

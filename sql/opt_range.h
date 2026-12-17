@@ -35,6 +35,32 @@
 class JOIN;
 class Item_sum;
 
+/*
+  When processing an OR clause with more than MAX_OR_ELEMENTS_FOR_INDEX_MERGE
+  disjuncts (i.e. OR-parts), do not construct index_merge plans from it.
+
+  Some users have OR clauses with extremely large number of disjuncts, like:
+
+      (key1=1 AND key2=10) OR
+      (key1=2 AND key2=20) OR
+      (key1=3 AND key2=30) OR
+      ...
+
+  When processing this, the optimizer would try to build a lot of potential
+  index_merge plans. Hypothetically this could be useful as the cheapest plan
+  could be to pick a specific index for each disjunct and build:
+
+     index_merge(key1 IN (1,3,8,15...), key2 IN (20, 40, 50 ...))
+
+  In practice this causes combinatorial amount of time to be spent in the range
+  analyzer, and most variants will be discarded when the range optimizer tries
+  to avoid this combinatorial explosion (which may or may not work depending on
+  the form of the WHERE clause).
+  In practice, very long ORs are served well enough by just considering range
+  accesses on individual indexes.
+*/
+const int MAX_OR_ELEMENTS_FOR_INDEX_MERGE=100;
+
 struct KEY_PART {
   uint16           key,part;
   /* See KEY_PART_INFO for meaning of the next two: */
@@ -887,6 +913,9 @@ public:
   */
   bool remove_false_where_parts;
 
+  /* If TRUE, do not construct index_merge plans */
+  bool disable_index_merge_plans;
+
   /*
     Which functions should give SQL notes for unusable keys.
   */
@@ -1274,6 +1303,13 @@ public:
   virtual void add_used_key_part_to_set()=0;
 };
 
+inline bool is_index_merge(int qtype)
+{
+  return qtype == QUICK_SELECT_I::QS_TYPE_INDEX_INTERSECT ||
+    qtype == QUICK_SELECT_I::QS_TYPE_INDEX_MERGE ||
+    qtype == QUICK_SELECT_I::QS_TYPE_ROR_INTERSECT ||
+    qtype == QUICK_SELECT_I::QS_TYPE_ROR_UNION;
+}
 
 struct st_qsel_param;
 class PARAM;
@@ -1543,6 +1579,7 @@ public:
 
 
 
+/* Index merge sort union */
 class QUICK_INDEX_MERGE_SELECT : public QUICK_INDEX_SORT_SELECT
 {
 private:
@@ -1560,6 +1597,7 @@ public:
   void add_keys_and_lengths(String *key_names, String *used_lengths) override;
 };
 
+/* Index merge sort intersection */
 class QUICK_INDEX_INTERSECT_SELECT : public QUICK_INDEX_SORT_SELECT
 {
 protected:
@@ -1578,6 +1616,8 @@ public:
 
 
 /*
+  Index merge intersection
+
   Rowid-Ordered Retrieval (ROR) index intersection quick select.
   This quick select produces intersection of row sequences returned
   by several QUICK_RANGE_SELECTs it "merges".
@@ -1665,6 +1705,8 @@ public:
 
 
 /*
+  Index merge union
+
   Rowid-Ordered Retrieval index union select.
   This quick select produces union of row sequences returned by several
   quick select it "merges".
@@ -1845,6 +1887,7 @@ public:
   Explain_quick_select *get_explain(MEM_ROOT *alloc) override;
 };
 
+bool using_with_ties_and_group_min_max(JOIN *join);
 
 class QUICK_SELECT_DESC: public QUICK_RANGE_SELECT
 {

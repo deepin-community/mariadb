@@ -4,6 +4,3 @@
 wsrep-retry-autocommit=0
 
 [mysqld.2]
-
-
-

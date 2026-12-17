@@ -1,5 +1,5 @@
 /* Copyright (c) 2003, 2016, Oracle and/or its affiliates.
-   Copyright (c) 2009, 2020, MariaDB
+   Copyright (c) 2009, 2026, MariaDB plc.
 
    This program is free software; you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -1699,7 +1699,7 @@ mysql_set_character_set_with_default_collation(MYSQL *mysql)
 {
   const char *save= charsets_dir;
   if (mysql->options.charset_dir)
-    charsets_dir=mysql->options.charset_dir;
+    charsets_dir= mysql->options.charset_dir;
 
   if ((mysql->charset= get_charset_by_csname(mysql->options.charset_name,
                                              MY_CS_PRIMARY, MYF(MY_WME|
@@ -1723,7 +1723,8 @@ mysql_set_character_set_with_default_collation(MYSQL *mysql)
       */
     }
   }
-  charsets_dir= save;
+  if (mysql->options.charset_dir)
+    charsets_dir= save;
 }
 
 
@@ -1993,6 +1994,29 @@ error:
   return res;
 }
 
+/**
+  Checks if self-signed certificate error should be ignored.
+*/
+static my_bool is_local_connection(const char *hostname, enum enum_vio_type viotype)
+{
+  const char *local_host_names[]= {
+#ifdef _WIN32
+  "localhost",
+#endif
+  "127.0.0.1", "::1"};
+  size_t i;
+
+  if (viotype != VIO_TYPE_TCPIP || !hostname)
+    return TRUE;
+
+  for (i= 0; i < array_elements(local_host_names); i++)
+  {
+    if (strcmp(hostname, local_host_names[i]) == 0)
+      return TRUE;
+  }
+  return FALSE;
+}
+
 #define MAX_CONNECTION_ATTR_STORAGE_LENGTH 65536
 
 /**
@@ -2121,6 +2145,7 @@ static int send_client_reply_packet(MCPVIO_EXT *mpvio,
     enum enum_ssl_init_error ssl_init_error;
     const char *cert_error;
     unsigned long ssl_error;
+    my_bool is_local;
 
     /*
       Send mysql->client_flag, max_packet_size - unencrypted otherwise
@@ -2168,10 +2193,11 @@ static int send_client_reply_packet(MCPVIO_EXT *mpvio,
     }
     DBUG_PRINT("info", ("IO layer change done!"));
 
+    is_local= is_local_connection(mysql->host, vio_type);
     /* Verify server cert */
     if ((!mysql->options.extension ||
          !mysql->options.extension->tls_allow_invalid_server_cert) &&
-        ssl_verify_server_cert(mysql, &cert_error, vio_type == VIO_TYPE_SOCKET))
+        ssl_verify_server_cert(mysql, &cert_error, is_local))
     {
       set_mysql_extended_error(mysql, CR_SSL_CONNECTION_ERROR, unknown_sqlstate,
                                ER(CR_SSL_CONNECTION_ERROR), cert_error);
@@ -2180,14 +2206,13 @@ static int send_client_reply_packet(MCPVIO_EXT *mpvio,
     if (mysql->tls_self_signed_error)
     {
       /*
-        If the transport is secure (see opt_require_secure_transport) we
-        allow a self-signed cert as we know it came from the server.
+        If connection is local, we allow self-signed cert.
 
         If no password or plugin uses insecure protocol - refuse the cert.
 
         Otherwise one last cert check after auth.
       */
-      if (vio_type == VIO_TYPE_SOCKET)
+      if (is_local)
         mysql->tls_self_signed_error= 0;
       else if (!mysql->passwd || !mysql->passwd[0] ||
                !mpvio->plugin->hash_password_bin)
@@ -2395,6 +2420,7 @@ void mpvio_info(Vio *vio, MYSQL_PLUGIN_VIO_INFO *info)
       info->protocol= addr.sa_family == AF_UNIX ?
         MYSQL_VIO_SOCKET : MYSQL_VIO_TCP;
       info->socket= (int)vio_fd(vio);
+      info->tls= 1;
       return;
     }
 #ifdef _WIN32
@@ -3810,10 +3836,12 @@ mysql_options(MYSQL *mysql,enum mysql_option option, const void *arg)
     my_free(mysql->options.my_cnf_group);
     mysql->options.my_cnf_group= opt_strdup(arg,MYF(MY_WME));
     break;
+#ifdef EMBEDDED_LIBRARY
   case MYSQL_SET_CHARSET_DIR:
     my_free(mysql->options.charset_dir);
     mysql->options.charset_dir= opt_strdup(arg,MYF(MY_WME));
     break;
+#endif
   case MYSQL_SET_CHARSET_NAME:
     my_free(mysql->options.charset_name);
     mysql->options.charset_name= opt_strdup(arg,MYF(MY_WME));
@@ -4129,7 +4157,8 @@ int STDCALL mysql_set_character_set(MYSQL *mysql, const char *cs_name)
      (cs= get_charset_by_csname(cs_name, MY_CS_PRIMARY, MYF(MY_UTF8_IS_UTF8MB3))))
   {
     char buff[MY_CS_CHARACTER_SET_NAME_SIZE + 10];
-    charsets_dir= save_csdir;
+    if (mysql->options.charset_dir)
+      charsets_dir= save_csdir;
     /* Skip execution of "SET NAMES" for pre-4.1 servers */
     if (mysql_get_server_version(mysql) < 40100)
       return 0;
@@ -4146,7 +4175,8 @@ int STDCALL mysql_set_character_set(MYSQL *mysql, const char *cs_name)
     set_mysql_extended_error(mysql, CR_CANT_READ_CHARSET, unknown_sqlstate,
                              ER(CR_CANT_READ_CHARSET), cs_name, cs_dir_name);
   }
-  charsets_dir= save_csdir;
+  if (mysql->options.charset_dir)
+    charsets_dir= save_csdir;
   return mysql->net.last_errno;
 }
 

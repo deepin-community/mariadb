@@ -1,4 +1,5 @@
 /* Copyright (c) 2004, 2011, Oracle and/or its affiliates.
+   Copyright (c) 2026, MariaDB plc
 
   This program is free software; you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -646,7 +647,8 @@ int ha_tina::chain_append()
       if (chain_alloced)
       {
         if ((chain= (tina_set *) my_realloc(csv_key_memory_tina_set,
-                                            (uchar*)chain, chain_size,
+                                            (uchar*)chain,
+                                            chain_size * sizeof(tina_set),
                                             MYF(MY_WME))) == NULL)
           return -1;
       }
@@ -1463,6 +1465,7 @@ int ha_tina::rnd_end()
       of the old datafile.
     */
     if (mysql_file_close(data_file, MYF(0)) ||
+        mysql_file_delete(csv_key_file_data, share->data_file_name, MYF(0)) ||
         mysql_file_rename(csv_key_file_data,
                           fn_format(updated_fname, share->table_name,
                                     "", CSN_EXT,
@@ -1515,10 +1518,10 @@ error:
     check_opt   The options for repair. We do not use it currently.
 
   DESCRIPTION
-    If the file is empty, change # of rows in the file and complete recovery.
-    Otherwise, scan the table looking for bad rows. If none were found,
+    Scan the table looking for bad rows. If none were found,
     we mark file as a good one and return. If a bad row was encountered,
     we truncate the datafile up to the last good row.
+    If the file is empty, then do nothing and complete recovery.
 
    TODO: Make repair more clever - it should try to recover subsequent
          rows (after the first bad one) as well.
@@ -1536,10 +1539,7 @@ int ha_tina::repair(THD* thd, HA_CHECK_OPT* check_opt)
 
   /* empty file */
   if (!share->saved_data_file_length)
-  {
-    share->rows_recorded= 0;
     goto end;
-  }
 
   /* Don't assert in field::val() functions */
   table->use_all_columns();
@@ -1729,6 +1729,11 @@ int ha_tina::create(const char *name, TABLE *table_arg,
     }
   }
   
+  if (create_info->data_file_name)
+    my_error(WARN_OPTION_IGNORED, ME_NOTE, "DATA DIRECTORY");
+
+  if (create_info->index_file_name && table_arg->s->keys)
+    my_error(WARN_OPTION_IGNORED, ME_NOTE, "INDEX DIRECTORY");
 
   if ((create_file= mysql_file_create(csv_key_file_metadata,
                                       fn_format(name_buff, name, "", CSM_EXT,

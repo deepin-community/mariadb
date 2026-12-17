@@ -73,9 +73,8 @@ static bool admin_recreate_table(THD *thd, TABLE_LIST *table_list,
   /* Ignore if there is more than one table in the list */
   save_next_global= table_list->next_global;
   table_list->next_global= 0;
-  result_code= (thd->open_temporary_tables(table_list) ||
-                mysql_recreate_table(thd, table_list, recreate_info,
-                                     table_copy));
+  result_code= thd->check_and_open_tmp_table(table_list) ||
+               mysql_recreate_table(thd, table_list, recreate_info, table_copy);
   table_list->next_global= save_next_global;
   reenable_binlog(thd);
   /*
@@ -577,6 +576,9 @@ static bool mysql_admin_table(THD* thd, TABLE_LIST* tables,
   Disable_wsrep_on_guard wsrep_on_guard(thd, disable_wsrep_on);
 #endif /* WITH_WSREP */
 
+  if (thd->transaction->xid_state.check_has_uncommitted_xa())
+    DBUG_RETURN(TRUE);
+
   fill_check_table_metadata_fields(thd, &field_list);
 
   if (protocol->send_result_set_metadata(&field_list,
@@ -991,7 +993,7 @@ static bool mysql_admin_table(THD* thd, TABLE_LIST* tables,
           /* Fields we want to have statistics for */
           bitmap_clear_all(&tab->has_value_set);
 
-          for (uint fields= 0; *field_ptr; field_ptr++, fields++)
+          for (; *field_ptr; field_ptr++)
           {
             Field *field= *field_ptr;
             if (field->flags & LONG_UNIQUE_HASH_FIELD)
@@ -1009,8 +1011,9 @@ static bool mysql_admin_table(THD* thd, TABLE_LIST* tables,
               types here.
             */
             enum enum_field_types type= field->type();
-            if (type < MYSQL_TYPE_TINY_BLOB ||
-                type > MYSQL_TYPE_BLOB)
+            if ((type < MYSQL_TYPE_TINY_BLOB ||
+                 type > MYSQL_TYPE_BLOB) &&
+                field->field_length <= thd->variables.analyze_max_length)
             {
               field->register_field_in_read_map();
               bitmap_set_bit(&tab->has_value_set, field->field_index);
@@ -1060,7 +1063,7 @@ static bool mysql_admin_table(THD* thd, TABLE_LIST* tables,
                                   ER_THD(thd, ER_NO_EIS_FOR_FIELD),
                                   column_name->str);
           }
-          tab->file->column_bitmaps_signal();
+          tab->file->column_bitmaps_signal(false);
         }
         if (!lex->index_list)
           tab->keys_in_use_for_query.init(tab->s->keys);
@@ -1500,8 +1503,7 @@ send_result_message:
   }
   thd->resume_subsequent_commits(suspended_wfc);
   DBUG_EXECUTE_IF("inject_analyze_table_sleep", my_sleep(500000););
-  if (is_table_modified && is_cmd_replicated &&
-      (!opt_readonly || thd->slave_thread) && !thd->lex->no_write_to_binlog)
+  if (is_table_modified && is_cmd_replicated && !thd->lex->no_write_to_binlog)
   {
     thd->get_stmt_da()->set_overwrite_status(true);
     auto res= write_bin_log(thd, true, thd->query(), thd->query_length());
@@ -1550,6 +1552,15 @@ bool mysql_assign_to_keycache(THD* thd, TABLE_LIST* tables,
   KEY_CACHE *key_cache;
   DBUG_ENTER("mysql_assign_to_keycache");
 
+  if (check_some_access(thd, TABLE_ACLS, tables))
+  {
+    my_error(ER_TABLEACCESS_DENIED_ERROR, MYF(0), "CACHE INDEX",
+             thd->security_ctx->priv_user,
+             thd->security_ctx->host_or_ip,
+             tables->db.str, tables->table_name.str);
+    DBUG_RETURN(TRUE);
+  }
+
   THD_STAGE_INFO(thd, stage_finding_key_cache);
   check_opt.init();
   mysql_mutex_lock(&LOCK_global_system_variables);
@@ -1589,6 +1600,16 @@ bool mysql_assign_to_keycache(THD* thd, TABLE_LIST* tables,
 bool mysql_preload_keys(THD* thd, TABLE_LIST* tables)
 {
   DBUG_ENTER("mysql_preload_keys");
+
+  if (check_some_access(thd, TABLE_ACLS, tables))
+  {
+    my_error(ER_TABLEACCESS_DENIED_ERROR, MYF(0), "LOAD INDEX INTO CACHE",
+             thd->security_ctx->priv_user,
+             thd->security_ctx->host_or_ip,
+             tables->db.str, tables->table_name.str);
+    DBUG_RETURN(TRUE);
+  }
+
   /*
     We cannot allow concurrent inserts. The storage engine reads
     directly from the index file, bypassing the cache. It could read
@@ -1638,9 +1659,14 @@ bool Sql_cmd_check_table::execute(THD *thd)
   bool res= TRUE;
   DBUG_ENTER("Sql_cmd_check_table::execute");
 
-  if (check_table_access(thd, SELECT_ACL, first_table,
-                         TRUE, UINT_MAX, FALSE))
+  if (check_some_access(thd, TABLE_ACLS, first_table))
+  {
+    my_error(ER_TABLEACCESS_DENIED_ERROR, MYF(0), "CHECK TABLE",
+            thd->security_ctx->priv_user,
+            thd->security_ctx->host_or_ip,
+            first_table->db.str, first_table->table_name.str);
     goto error; /* purecov: inspected */
+  }
 
   res= mysql_admin_table(thd, first_table, &m_lex->check_opt, &msg_check,
                          lock_type, 0, 0, HA_OPEN_FOR_REPAIR, 0,

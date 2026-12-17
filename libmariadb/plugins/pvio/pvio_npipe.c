@@ -41,7 +41,6 @@ my_bool pvio_npipe_close(MARIADB_PVIO *pvio);
 int pvio_npipe_fast_send(MARIADB_PVIO *pvio);
 int pvio_npipe_keepalive(MARIADB_PVIO *pvio);
 my_bool pvio_npipe_get_handle(MARIADB_PVIO *pvio, void *handle);
-my_bool pvio_npipe_is_blocking(MARIADB_PVIO *pvio);
 int pvio_npipe_shutdown(MARIADB_PVIO *pvio);
 my_bool pvio_npipe_is_alive(MARIADB_PVIO *pvio);
 
@@ -49,17 +48,13 @@ struct st_ma_pvio_methods pvio_npipe_methods= {
   pvio_npipe_set_timeout,
   pvio_npipe_get_timeout,
   pvio_npipe_read,
-  NULL,
   pvio_npipe_write,
-  NULL,
-  NULL,
   NULL,
   pvio_npipe_connect,
   pvio_npipe_close,
   pvio_npipe_fast_send,
   pvio_npipe_keepalive,
   pvio_npipe_get_handle,
-  pvio_npipe_is_blocking,
   pvio_npipe_is_alive,
   NULL,
   pvio_npipe_shutdown
@@ -68,7 +63,8 @@ struct st_ma_pvio_methods pvio_npipe_methods= {
 #ifndef PLUGIN_DYNAMIC
 MARIADB_PVIO_PLUGIN pvio_npipe_client_plugin =
 #else
-MARIADB_PVIO_PLUGIN _mysql_client_plugin_declaration_ =
+MARIADB_CLIENT_PLUGIN_EXPORT MARIADB_PVIO_PLUGIN
+    _mysql_client_plugin_declaration_=
 #endif
 {
   MARIADB_CLIENT_PVIO_PLUGIN,
@@ -349,11 +345,6 @@ my_bool pvio_npipe_get_handle(MARIADB_PVIO *pvio, void *handle)
   }
   return 1;
 } 
-
-my_bool pvio_npipe_is_blocking(MARIADB_PVIO *pvio)
-{
-  return 1;
-}
 
 int pvio_npipe_shutdown(MARIADB_PVIO *pvio)
 {

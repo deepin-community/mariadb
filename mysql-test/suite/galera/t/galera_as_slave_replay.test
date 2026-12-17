@@ -36,7 +36,7 @@ RESET MASTER;
 # nodes 1 and 2 form a galera cluster, node 2 operates as slave for native MariaDB master in node 3
 #
 --disable_query_log
---eval CHANGE MASTER TO MASTER_HOST='127.0.0.1', MASTER_USER='root', MASTER_PORT=$NODE_MYPORT_3;
+--eval CHANGE MASTER TO MASTER_HOST='127.0.0.1', MASTER_USER='root', MASTER_SSL_VERIFY_SERVER_CERT=0, MASTER_PORT=$NODE_MYPORT_3;
 --enable_query_log
 START SLAVE;
 
@@ -135,6 +135,11 @@ SET DEBUG_SYNC = "RESET";
 --connection node_2a
 STOP SLAVE;
 RESET SLAVE;
+# RESET SLAVE does not clear gtid_slave_pos. node_3 resets its binlog
+# (RESET MASTER) below, so without clearing the slave position here node_2
+# would skip the next run's events (e.g. with --repeat) and time out waiting
+# for the replicated table.
+SET GLOBAL gtid_slave_pos = "";
 
 DROP TABLE t1;
 

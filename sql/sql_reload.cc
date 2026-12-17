@@ -1,5 +1,5 @@
 /* Copyright (c) 2010, 2016, Oracle and/or its affiliates.
-   Copyright (c) 2011, 2016, MariaDB
+   Copyright (c) 2011, 2026, MariaDB plc.
 
    This program is free software; you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -80,9 +80,9 @@ bool reload_acl_and_cache(THD *thd, unsigned long long options,
 
   DBUG_ASSERT(!thd || !thd->in_sub_stmt);
 
-#ifndef NO_EMBEDDED_ACCESS_CHECKS
   if (options & REFRESH_GRANT)
   {
+#ifndef NO_EMBEDDED_ACCESS_CHECKS
     THD *tmp_thd= 0;
     /*
       If reload_acl_and_cache() is called from SIGHUP handler we have to
@@ -120,7 +120,7 @@ bool reload_acl_and_cache(THD *thd, unsigned long long options,
       });
 #endif
     }
-    opt_noacl= 0;
+    clear_opt_noacl();
 
     if (unlikely(tmp_thd))
     {
@@ -128,8 +128,11 @@ bool reload_acl_and_cache(THD *thd, unsigned long long options,
       thd= 0;
     }
     reset_mqh((LEX_USER *)NULL, TRUE);
-  }
+#else
+    if ((result= thd && servers_reload(thd)))
+      my_error(ER_UNKNOWN_ERROR, MYF(0));
 #endif
+  }
   if (options & REFRESH_LOG)
   {
     /*
@@ -472,7 +475,7 @@ bool reload_acl_and_cache(THD *thd, unsigned long long options,
  /*
    If the query was killed then this function must fail.
  */
- return result || (thd ? thd->killed : 0);
+ return result || (thd ? thd->killed > NOT_KILLED : 0);
 }
 
 
@@ -624,7 +627,7 @@ bool flush_tables_with_read_lock(THD *thd, TABLE_LIST *all_tables)
       if (table_list->belong_to_view &&
           check_single_table_access(thd, PRIV_LOCK_TABLES, table_list, FALSE))
       {
-        table_list->hide_view_error(thd);
+        table_list->replace_view_error_with_generic(thd);
         goto error_reset_bits;
       }
       if (table_list->is_view_or_derived())

@@ -289,12 +289,15 @@ dberr_t flst_add_last(buf_block_t *base, uint16_t boffset,
       return DB_CORRUPTION;
 
     buf_block_t *cur= add;
-    dberr_t err;
-    if (addr.page != add->page.id().page_no() &&
-        !(cur= buf_page_get_gen(page_id_t{add->page.id().space(), addr.page},
-                                add->zip_size(), RW_SX_LATCH, nullptr,
-                                BUF_GET_POSSIBLY_FREED, mtr, &err)))
-      return err;
+    if (addr.page != add->page.id().page_no())
+    {
+      dberr_t err;
+      cur= buf_page_get_gen(page_id_t{add->page.id().space(), addr.page},
+                            add->zip_size(), RW_SX_LATCH, nullptr,
+                            BUF_GET_POSSIBLY_FREED, mtr, &err);
+      if (!cur)
+        return err;
+    }
     return flst_insert_after(base, boffset, cur, addr.boffset,
                              add, aoffset, limit, mtr);
   }
@@ -390,16 +393,21 @@ dberr_t flst_remove(buf_block_t *base, uint16_t boffset,
                     prev_addr.page, prev_addr.boffset, mtr);
   else
   {
-    dberr_t err2;
-    if (next_addr.page == cur->page.id().page_no() ||
-        (cur= buf_page_get_gen(page_id_t(cur->page.id().space(),
-                                         next_addr.page),
-                               cur->zip_size(), RW_SX_LATCH, nullptr,
-                               BUF_GET_POSSIBLY_FREED, mtr, &err2)))
+    if (next_addr.page == cur->page.id().page_no())
+    write_addr:
       flst_write_addr(*cur, cur->page.frame + next_addr.boffset + FLST_PREV,
                       prev_addr.page, prev_addr.boffset, mtr);
-    else if (err == DB_SUCCESS)
-      err= err2;
+    else
+    {
+      dberr_t err2;
+      cur= buf_page_get_gen(page_id_t(cur->page.id().space(), next_addr.page),
+                            cur->zip_size(), RW_SX_LATCH, nullptr,
+                            BUF_GET_POSSIBLY_FREED, mtr, &err2);
+      if (cur)
+        goto write_addr;
+      if (err == DB_SUCCESS)
+        err= err2;
+    }
   }
 
   byte *len= &base->page.frame[boffset + FLST_LEN];
@@ -409,45 +417,56 @@ dberr_t flst_remove(buf_block_t *base, uint16_t boffset,
   return err;
 }
 
-#ifdef UNIV_DEBUG
 /** Validate a file-based list. */
-void flst_validate(const buf_block_t *base, uint16_t boffset, mtr_t *mtr)
+dberr_t flst_validate(const buf_block_t *base, uint16_t boffset,
+                      mtr_t *mtr) noexcept
 {
-  ut_ad(boffset < base->physical_size());
+  if (boffset >= base->physical_size())
+    return DB_CORRUPTION;
+
   ut_ad(mtr->memo_contains_flagged(base, MTR_MEMO_PAGE_X_FIX |
                                    MTR_MEMO_PAGE_SX_FIX));
 
   const uint32_t len= flst_get_len(base->page.frame + boffset);
   fil_addr_t addr= flst_get_first(base->page.frame + boffset);
+  dberr_t err= DB_SUCCESS;
 
   for (uint32_t i= len; i--; )
   {
-    ut_ad(addr.boffset >= FIL_PAGE_DATA);
-    ut_ad(addr.boffset < base->physical_size() - FIL_PAGE_DATA_END);
+    if (addr.boffset < FIL_PAGE_DATA ||
+        addr.boffset >= base->physical_size() - FIL_PAGE_DATA_END)
+      return DB_CORRUPTION;
     const buf_block_t *b=
       buf_page_get_gen(page_id_t(base->page.id().space(), addr.page),
-                       base->zip_size(), RW_SX_LATCH, nullptr, BUF_GET, mtr);
-    ut_ad(b);
+                       base->zip_size(), RW_SX_LATCH, nullptr, BUF_GET, mtr,
+                       &err);
+    if (!b)
+      return err;
     addr= flst_get_next_addr(b->page.frame + addr.boffset);
     mtr->release_last_page();
   }
 
-  ut_ad(addr.page == FIL_NULL);
+  if (addr.page != FIL_NULL)
+    return DB_CORRUPTION;
 
   addr= flst_get_last(base->page.frame + boffset);
 
   for (uint32_t i= len; i--; )
   {
-    ut_ad(addr.boffset >= FIL_PAGE_DATA);
-    ut_ad(addr.boffset < base->physical_size() - FIL_PAGE_DATA_END);
+    if (addr.boffset < FIL_PAGE_DATA ||
+        addr.boffset >= base->physical_size() - FIL_PAGE_DATA_END)
+      return DB_CORRUPTION;
     const buf_block_t *b=
       buf_page_get_gen(page_id_t(base->page.id().space(), addr.page),
-                       base->zip_size(), RW_SX_LATCH, nullptr, BUF_GET, mtr);
-    ut_ad(b);
+                       base->zip_size(), RW_SX_LATCH, nullptr, BUF_GET, mtr,
+                       &err);
+    if (!b)
+      return err;
     addr= flst_get_prev_addr(b->page.frame + addr.boffset);
     mtr->release_last_page();
   }
 
-  ut_ad(addr.page == FIL_NULL);
+  if (addr.page != FIL_NULL)
+    return DB_CORRUPTION;
+  return err;
 }
-#endif

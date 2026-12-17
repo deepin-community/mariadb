@@ -450,6 +450,122 @@ static STRNNCOLL_PARAM strcoll_utf8mb4_general_ci[]=
 };
 
 
+
+/********** Tests for neutral UCA collations ***/
+
+/* Shared data for any strength */
+static STRNNCOLL_PARAM strcoll_utf8mb4_uca1400_aX_cX[]=
+{
+  {CSTR("aaaa"), CSTR("aaab"),           -1},
+  {CSTR("aaaa"), CSTR("AAAB"),           -1},
+  {CSTR("aaaa"), CSTR("AALA"),           -1},
+  {CSTR("aaaa"), CSTR("AAAL"),           -1},
+  {CSTR("aaaCh"),CSTR("AAAh"),           -1},
+  {CSTR("aaacH"),CSTR("AAAh"),           -1},
+  {NULL, 0, NULL, 0, 0}
+};
+
+
+static STRNNCOLL_PARAM strcoll_utf8mb4_uca1400_ai_ci[]=
+{
+  {CSTR("aaaa"), CSTR("AAA" UTF8_ARING),  0},
+  {CSTR("aaaa"), CSTR("AAAA"),            0},
+  {CSTR("aala"), CSTR("AALA"),            0},
+  {CSTR("aaal"), CSTR("AAAL"),            0},
+  {NULL, 0, NULL, 0, 0}
+};
+
+
+static STRNNCOLL_PARAM strcoll_utf8mb4_uca1400_as_ci[]=
+{
+  {CSTR("aaaa"), CSTR("AAA" UTF8_ARING), -1},
+  {CSTR("aaaa"), CSTR("AAAA"),            0},
+  {CSTR("aala"), CSTR("AALA"),            0},
+  {CSTR("aaal"), CSTR("AAAL"),            0},
+  {NULL, 0, NULL, 0, 0}
+};
+
+
+static STRNNCOLL_PARAM strcoll_utf8mb4_uca1400_as_cs[]=
+{
+  {CSTR("aaaa"), CSTR("AAA" UTF8_ARING), -1},
+  {CSTR("aaaa"), CSTR("AAAA"),           -1},
+  {CSTR("aala"), CSTR("AALA"),           -1},
+  {CSTR("aaal"), CSTR("AAAL"),           -1},
+  {NULL, 0, NULL, 0, 0}
+};
+
+
+
+/********** Tests for Czech UCA collations ****/
+
+/* Shared data for any strength */
+static STRNNCOLL_PARAM strcoll_utf8mb4_uca1400_czech_aX_cX[]=
+{
+  {CSTR("aaaa"), CSTR("aaab"),           -1},
+  {CSTR("aaaa"), CSTR("AAAB"),           -1},
+  {CSTR("aaaa"), CSTR("AALA"),           -1},
+  {CSTR("aaaa"), CSTR("AAAL"),           -1},
+  {CSTR("aaaCh"),CSTR("AAAH"),            1},
+  {CSTR("aaacH"),CSTR("AAAH"),           -1},
+  {NULL, 0, NULL, 0, 0}
+};
+
+
+/********** Tests for Danish UCA collation ***/
+
+/* Shared data for any strength */
+static STRNNCOLL_PARAM strcoll_utf8mb4_uca1400_danish_aX_cX[]=
+{
+  {CSTR("aaaa"), CSTR("aaab"),            1},
+  {CSTR("aaaa"), CSTR(UTF8_ARING "ab"),   1},
+  {CSTR("aaaa"), CSTR("AAAB"),            1},
+  {CSTR("aaaa"), CSTR("AALA"),            1},
+  {CSTR("aaaa"), CSTR("AAAL"),            1},
+  {CSTR("aaaCh"),CSTR("AAAH"),           -1},
+  {CSTR("aaacH"),CSTR("AAAH"),           -1},
+  {NULL, 0, NULL, 0, 0}
+};
+
+
+static STRNNCOLL_PARAM strcoll_utf8mb4_uca1400_danish_ai_ci[]=
+{
+  {CSTR("aaaa"), CSTR("AAAA"),            0},
+  {CSTR("aaAA"), CSTR("AA" UTF8_ARING),   0},
+  {CSTR("aaaa"), CSTR("AA" UTF8_ARING),   0},
+  {CSTR("aaaA"), CSTR("AA" UTF8_ARING),  -1},
+  {CSTR("aaal"), CSTR("AAAL"),            0},
+  {CSTR("aaal"), CSTR(UTF8_ARING "AL"),   0},
+  {CSTR("Aaal"), CSTR(UTF8_ARING "AL"),   0},
+  {CSTR("AAal"), CSTR(UTF8_ARING "AL"),   0},
+  {CSTR("aAal"), CSTR(UTF8_ARING "AL"),  -1},
+  {NULL, 0, NULL, 0, 0}
+};
+
+
+static STRNNCOLL_PARAM strcoll_utf8mb4_uca1400_danish_as_ci[]=
+{
+  {CSTR("aaaa"), CSTR("AA" UTF8_ARING),   1},
+  {CSTR("aaaa"), CSTR("AAA" UTF8_ARING),  1},
+  {CSTR("aaaa"), CSTR("AAAA"),            0},
+  {CSTR("aala"), CSTR("AALA"),            0},
+  {CSTR("aala"), CSTR(UTF8_ARING "LA"),   1},
+  {CSTR("aaal"), CSTR("AAAL"),            0},
+  {NULL, 0, NULL, 0, 0}
+};
+
+
+static STRNNCOLL_PARAM strcoll_utf8mb4_uca1400_danish_as_cs[]=
+{
+  {CSTR("aaaa"), CSTR("AAAA"),           -1},
+  {CSTR("aaaa"), CSTR("aaAa"),           -1},
+  {CSTR("aaAa"), CSTR("aaAA"),           -1},
+  {CSTR("aala"), CSTR("AALA"),           -1},
+  {CSTR("aaal"), CSTR("AAAL"),           -1},
+  {NULL, 0, NULL, 0, 0}
+};
+
+
 static STRNNCOLL_PARAM strcoll_ucs2_common[]=
 {
   {CSTR("\xC0"),     CSTR("\xC1"),        -1},    /* Incomlete MB2 vs incomplete MB2 */
@@ -623,7 +739,7 @@ str2hex(char *dst, size_t dstlen, const char *src, size_t srclen)
   const char *srcend= src + srclen;
   for (*dst= '\0' ; dst + 3 < dstend && src < srcend; )
   {
-    sprintf(dst, "%02X", (unsigned char) src[0]);
+    snprintf(dst, dstend - dst, "%02X", (unsigned char) src[0]);
     dst+=2;
     src++;
   }
@@ -677,6 +793,20 @@ strcollsp(CHARSET_INFO *cs, const STRNNCOLL_PARAM *param)
     }
   }
   return failed;
+}
+
+
+static int
+strcollsp_by_name(const char *collation, const STRNNCOLL_PARAM *param)
+{
+  CHARSET_INFO *cs= get_charset_by_name(collation, MYF(0));
+
+  if (!cs)
+  {
+    diag("get_charset_by_name() failed");
+    return 1;
+  }
+  return strcollsp(cs, param);
 }
 
 
@@ -779,6 +909,34 @@ test_strcollsp()
   failed+= strcollsp(&my_charset_utf8mb4_general_ci,          strcoll_utf8mb4_common);
   failed+= strcollsp(&my_charset_utf8mb4_general_ci,          strcoll_utf8mb4_general_ci);
   failed+= strcollsp(&my_charset_utf8mb4_bin,                 strcoll_utf8mb4_common);
+
+  failed+= strcollsp_by_name("utf8mb4_uca1400_ai_ci",         strcoll_utf8mb4_uca1400_aX_cX);
+  failed+= strcollsp_by_name("utf8mb4_uca1400_ai_ci",         strcoll_utf8mb4_uca1400_ai_ci);
+
+  failed+= strcollsp_by_name("utf8mb4_uca1400_as_ci",         strcoll_utf8mb4_uca1400_aX_cX);
+  failed+= strcollsp_by_name("utf8mb4_uca1400_as_ci",         strcoll_utf8mb4_uca1400_as_ci);
+
+  failed+= strcollsp_by_name("utf8mb4_uca1400_as_cs",         strcoll_utf8mb4_uca1400_aX_cX);
+  failed+= strcollsp_by_name("utf8mb4_uca1400_as_cs",         strcoll_utf8mb4_uca1400_as_cs);
+
+  failed+= strcollsp_by_name("utf8mb4_uca1400_czech_ai_ci",   strcoll_utf8mb4_uca1400_czech_aX_cX);
+  failed+= strcollsp_by_name("utf8mb4_uca1400_czech_ai_ci",   strcoll_utf8mb4_uca1400_ai_ci);
+
+  failed+= strcollsp_by_name("utf8mb4_uca1400_czech_as_ci",   strcoll_utf8mb4_uca1400_czech_aX_cX);
+  failed+= strcollsp_by_name("utf8mb4_uca1400_czech_as_ci",   strcoll_utf8mb4_uca1400_as_ci);
+
+  failed+= strcollsp_by_name("utf8mb4_uca1400_czech_as_cs",   strcoll_utf8mb4_uca1400_czech_aX_cX);
+  failed+= strcollsp_by_name("utf8mb4_uca1400_czech_as_cs",   strcoll_utf8mb4_uca1400_as_cs);
+
+  failed+= strcollsp_by_name("utf8mb4_uca1400_danish_ai_ci",  strcoll_utf8mb4_uca1400_danish_aX_cX);
+  failed+= strcollsp_by_name("utf8mb4_uca1400_danish_ai_ci",  strcoll_utf8mb4_uca1400_danish_ai_ci);
+
+  failed+= strcollsp_by_name("utf8mb4_uca1400_danish_as_ci",  strcoll_utf8mb4_uca1400_danish_aX_cX);
+  failed+= strcollsp_by_name("utf8mb4_uca1400_danish_as_ci",  strcoll_utf8mb4_uca1400_danish_as_ci);
+
+  failed+= strcollsp_by_name("utf8mb4_uca1400_danish_as_cs",  strcoll_utf8mb4_uca1400_danish_aX_cX);
+  failed+= strcollsp_by_name("utf8mb4_uca1400_danish_as_cs",  strcoll_utf8mb4_uca1400_danish_as_cs);
+
 #endif
   return failed;
 }
@@ -1546,13 +1704,44 @@ test_strnncollsp_char()
 }
 
 
+/*
+  my_mb_wc_filename() decodes a 5-byte '@HHHH' escape. Two truncated inputs
+  must not read past the intended byte ('0','0' has no entry in the 3-byte
+  table, so both reach the hex branch):
+   - "@000" with end= buf + 4 hits the s + 5 > e bound and returns
+     MY_CS_TOOSMALL5 without consuming buf[4].
+   - "@00\0" is NUL-terminated at s[3]. 'e' may be fake (see the note above
+     my_mb_wc_filename), so with an over-long end the s[3] guard must keep
+     it from reading s[4] past the terminator and return MY_CS_ILSEQ.
+*/
+static int test_mb_wc_filename_truncated()
+{
+  CHARSET_INFO *cs= &my_charset_filename;
+  my_wc_t wc= 0;
+  int failed= 0;
+  uchar tight[5]= {'@', '0', '0', '0', '1'};
+  uchar *terminated= (uchar*) malloc(4);
+
+  if (my_ci_mb_wc(cs, &wc, tight, tight + 4) != MY_CS_TOOSMALL5)
+    failed++;
+
+  terminated[0]= '@'; terminated[1]= '0'; terminated[2]= '0';
+  terminated[3]= '\0';
+  if (my_ci_mb_wc(cs, &wc, terminated, terminated + 5) != MY_CS_ILSEQ)
+    failed++;
+  free(terminated);
+
+  return failed;
+}
+
+
 int main(int ac, char **av)
 {
   size_t i, failed= 0;
 
   MY_INIT(av[0]);
 
-  plan(4);
+  plan(5);
   diag("Testing my_like_range_xxx() functions");
 
   for (i= 0; i < array_elements(charset_list); i++)
@@ -1577,6 +1766,10 @@ int main(int ac, char **av)
   diag("Testing cs->coll->strnncollsp_char()");
   failed= test_strnncollsp_char();
   ok(failed == 0, "Testing cs->coll->strnncollsp_char()");
+
+  diag("Testing my_charset_filename mb_wc end-pointer bounds");
+  ok(test_mb_wc_filename_truncated() == 0,
+     "filename decoder does not read past the end pointer");
 
   my_end(0);
 

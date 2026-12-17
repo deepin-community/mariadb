@@ -60,7 +60,7 @@ String *Item_func_geometry_from_text::val_str(String *str)
   Gis_read_stream trs(wkt->charset(), wkt->ptr(), wkt->length());
   uint32 srid= 0;
 
-  if ((arg_count == 2) && !args[1]->null_value)
+  if (arg_count == 2)
     srid= (uint32)args[1]->val_int();
 
   str->set_charset(&my_charset_bin);
@@ -86,12 +86,22 @@ String *Item_func_geometry_from_wkb::val_str(String *str)
   {
     String *str_ret= args[0]->val_str(str);
     null_value= args[0]->null_value;
+    if (!null_value && arg_count == 2)
+    {
+      srid= (uint32)args[1]->val_int();
+
+      if (str->copy(*str_ret))
+        return 0;
+
+      int4store(const_cast<char *>(str->ptr()), srid);
+      return str;
+    }
     return str_ret;
   }
 
   wkb= args[0]->val_str(&arg_val);
 
-  if ((arg_count == 2) && !args[1]->null_value)
+  if (arg_count == 2)
     srid= (uint32)args[1]->val_int();
 
   str->set_charset(&my_charset_bin);
@@ -122,10 +132,10 @@ String *Item_func_geometry_from_json::val_str(String *str)
   if ((null_value= args[0]->null_value))
     return 0;
 
-  if (arg_count > 1 && !args[1]->null_value)
+  if (arg_count > 1)
   {
     options= args[1]->val_int();
-    if (options > 4 || options < 1)
+    if (!args[1]->null_value && (options > 4 || options < 1))
     {
       String *sv= args[1]->val_str(&tmp_js);
       my_error(ER_WRONG_VALUE_FOR_TYPE, MYF(0),
@@ -135,7 +145,7 @@ String *Item_func_geometry_from_json::val_str(String *str)
     }
   }
 
-  if ((arg_count == 3) && !args[2]->null_value)
+  if (arg_count == 3)
     srid= (uint32)args[2]->val_int();
 
   str->set_charset(&my_charset_bin);
@@ -146,8 +156,10 @@ String *Item_func_geometry_from_json::val_str(String *str)
 
   json_scan_start(&je, js->charset(), (const uchar *) js->ptr(),
                   (const uchar *) js->end());
+  je.killed_ptr= (uint32_t *) &current_thd->killed;
 
-  if ((null_value= !Geometry::create_from_json(&buffer, &je, options==1,  str)))
+  if (!json_read_value(&je) &&
+      (null_value= !Geometry::create_from_json(&buffer, &je, options==1,  str)))
   {
     int code= 0;
 
@@ -267,11 +279,7 @@ String *Item_func_as_geojson::val_str_ascii(String *str)
     if (args[1]->null_value)
       max_dec= FLOATING_POINT_DECIMALS;
     if (arg_count > 2)
-    {
       options= args[2]->val_int();
-      if (args[2]->null_value)
-        options= 0;
-    }
   }
 
   str->length(0);
@@ -1354,6 +1362,8 @@ public:
   }
   int store_shapes(Gcalc_shape_transporter *trn) const
   { return geom->store_shapes(trn); }
+  int shape_type() const
+  { return geom->get_class_info()->m_type_id; }
 };
 
 
@@ -1391,6 +1401,38 @@ exit:
   func.reset();
   scan_it.reset();
   DBUG_RETURN(result);
+}
+
+
+static void handle_sp_crosses_func_case(Gcalc_function &func,
+                                        Gcalc_operation_transporter &trn,
+                                        Geometry_ptr_with_buffer_and_mbr &g1,
+                                        Geometry_ptr_with_buffer_and_mbr &g2,
+                                        uint &shape_a, uint &shape_b,
+                                        bool &null_value)
+{
+  func.add_operation(Gcalc_function::op_intersection, 2);
+  if (func.reserve_op_buffer(3))
+    return;
+  func.add_operation(Gcalc_function::v_find_t |
+                     Gcalc_function::op_intersection, 2);
+  shape_a= func.get_next_expression_pos();
+  if ((null_value= g1.store_shapes(&trn)))
+    return;
+  shape_b= func.get_next_expression_pos();
+  if ((null_value= g2.store_shapes(&trn)))
+    return;
+  if (func.reserve_op_buffer(7))
+    return;
+  func.add_operation(Gcalc_function::op_intersection, 2);
+  func.add_operation(Gcalc_function::v_find_t |
+                     Gcalc_function::op_difference, 2);
+  func.repeat_expression(shape_a);
+  func.repeat_expression(shape_b);
+  func.add_operation(Gcalc_function::v_find_t |
+                     Gcalc_function::op_difference, 2);
+  func.repeat_expression(shape_b);
+  func.repeat_expression(shape_a);
 }
 
 
@@ -1454,31 +1496,31 @@ bool Item_func_spatial_precise_rel::val_bool()
                          Gcalc_function::op_intersection, 2);
       null_value= g1.store_shapes(&trn) || g2.store_shapes(&trn);
       break;
-    case SP_OVERLAPS_FUNC:
     case SP_CROSSES_FUNC:
-      func.add_operation(Gcalc_function::op_intersection, 2);
-      if (func.reserve_op_buffer(3))
-        break;
-      func.add_operation(Gcalc_function::v_find_t |
-                         Gcalc_function::op_intersection, 2);
-      shape_a= func.get_next_expression_pos();
-      if ((null_value= g1.store_shapes(&trn)))
-        break;
-      shape_b= func.get_next_expression_pos();
-      if ((null_value= g2.store_shapes(&trn)))
-        break;
-      if (func.reserve_op_buffer(7))
-        break;
-      func.add_operation(Gcalc_function::op_intersection, 2);
-      func.add_operation(Gcalc_function::v_find_t |
-                         Gcalc_function::op_difference, 2);
-      func.repeat_expression(shape_a);
-      func.repeat_expression(shape_b);
-      func.add_operation(Gcalc_function::v_find_t |
-                         Gcalc_function::op_difference, 2);
-      func.repeat_expression(shape_b);
-      func.repeat_expression(shape_a);
+      if (g1.shape_type() == Geometry::wkb_polygon ||
+          g1.shape_type() == Geometry::wkb_multipolygon ||
+          g2.shape_type() == Geometry::wkb_point ||
+          g2.shape_type() == Geometry::wkb_multipoint)
+      {
+        null_value= true;
+        goto exit;
+      }
+      handle_sp_crosses_func_case(func, trn, g1, g2,
+                                  shape_a, shape_b, null_value);
       break;
+    case SP_OVERLAPS_FUNC:
+    {
+      // Both geometries must have the same number of dimensions.
+      uint32 g1_dim, g2_dim;
+      const char *dummy;
+      g1.geom->dimension(&g1_dim, &dummy);
+      g2.geom->dimension(&g2_dim, &dummy);
+      if (g1_dim != g2_dim)
+        DBUG_RETURN(0);
+      handle_sp_crosses_func_case(func, trn, g1, g2,
+                                  shape_a, shape_b, null_value);
+      break;
+    }
     case SP_TOUCHES_FUNC:
       if (func.reserve_op_buffer(5))
         break;
@@ -2519,7 +2561,7 @@ double Item_func_sphere_distance::val_real()
   String *arg2= args[1]->val_str(&bak2);
   double distance= 0.0;
   double sphere_radius= 6370986.0; // Default radius equals Earth radius
-  
+
   null_value= (args[0]->null_value || args[1]->null_value);
   if (null_value)
   {
@@ -2537,7 +2579,7 @@ double Item_func_sphere_distance::val_real()
     }
     if (sphere_radius <= 0)
     {
-      my_error(ER_INTERNAL_ERROR, MYF(0), "Radius must be greater than zero.");
+      my_error(ER_GIS_UNSUPPORTED_ARGUMENT, MYF(0), func_name());
       return 1;
     }
   }
@@ -2549,26 +2591,27 @@ double Item_func_sphere_distance::val_real()
     my_error(ER_GIS_INVALID_DATA, MYF(0), "ST_Distance_Sphere");
     goto handle_errors;
   }
-// Method allowed for points and multipoints
+  // Method allowed for points and multipoints
   if (!(g1->get_class_info()->m_type_id == Geometry::wkb_point ||
         g1->get_class_info()->m_type_id == Geometry::wkb_multipoint) ||
       !(g2->get_class_info()->m_type_id == Geometry::wkb_point ||
         g2->get_class_info()->m_type_id == Geometry::wkb_multipoint))
   {
-    // Generate error message in case different geometry is used? 
-    my_error(ER_INTERNAL_ERROR, MYF(0), func_name());
+    // Generate error message in case of unexpected geometry.
+    my_error(ER_GIS_UNSUPPORTED_ARGUMENT, MYF(0), func_name());
     return 0;
   }
   distance= spherical_distance_points(g1, g2, sphere_radius);
   if (distance < 0)
   {
-    my_error(ER_INTERNAL_ERROR, MYF(0), "Returned distance cannot be negative.");
+    my_error(ER_INTERNAL_ERROR, MYF(0),
+             "Returned distance cannot be negative.");
     return 1;
   }
   return distance;
 
-  handle_errors:
-    return 0;
+handle_errors:
+  return 0;
 }
 
 
@@ -2651,6 +2694,16 @@ double Item_func_sphere_distance::spherical_distance_points(Geometry *g1,
 }
 
 
+static double count_h_x(double x1, double y1, double x2, double y2, double h)
+{
+  double dy= y2 - y1;
+  double dx= x2 - x1;
+  double dh= h - y1;
+
+  return x1 + dx * dh / dy;
+}
+
+
 String *Item_func_pointonsurface::val_str(String *str)
 {
   Gcalc_operation_transporter trn(&func, &collector);
@@ -2659,7 +2712,7 @@ String *Item_func_pointonsurface::val_str(String *str)
   Geometry *g;
   MBR mbr;
   const char *c_end;
-  double UNINIT_VAR(px), UNINIT_VAR(py), x0, UNINIT_VAR(y0);
+  double UNINIT_VAR(px), UNINIT_VAR(py);
   String *result= 0;
   const Gcalc_scan_iterator::point *pprev= NULL;
   uint32 srid;
@@ -2682,54 +2735,54 @@ String *Item_func_pointonsurface::val_str(String *str)
 
   while (scan_it.more_points())
   {
+    double h;
+
     if (scan_it.step())
       goto mem_error;
 
-    if (scan_it.get_h() > GIS_ZERO)
-    {
-      y0= scan_it.get_y();
-      break;
-    }
-  }
+    if (!scan_it.more_points())
+      goto exit;
 
-  if (!scan_it.more_points())
-  {
-    goto exit;
-  }
-
-  if (scan_it.step())
-    goto mem_error;
-
-  for (Gcalc_point_iterator pit(&scan_it); pit.point(); ++pit)
-  {
-    if (pprev == NULL)
-    {
-      pprev= pit.point();
+    if ((h= scan_it.get_h()) <= GIS_ZERO)
       continue;
-    }
-    x0= scan_it.get_sp_x(pprev);
-    px= scan_it.get_sp_x(pit.point());
-    if (px - x0 > GIS_ZERO)
+
+    py= scan_it.get_y() + h/2.0;
+
+    for (Gcalc_point_iterator pit(&scan_it); pit.point(); ++pit)
     {
-      if (scan_it.get_h() > GIS_ZERO)
+      const Gcalc_scan_iterator::point *p= pit.point();
+      double x1, y1, x2, y2, xa, xb;
+
+      if (pprev == NULL)
       {
-        px= (px + x0) / 2.0;
-        py= scan_it.get_y();
+        pprev= pit.point();
+        continue;
       }
-      else
+
+      pprev->pi->get_xy(&x1, &y1);
+      pprev->next_pi->get_xy(&x2, &y2);
+
+      xa= count_h_x(x1, y1, x2, y2, py);
+
+      p->pi->get_xy(&x1, &y1);
+      p->next_pi->get_xy(&x2, &y2);
+      xb= count_h_x(x1, y1, x2, y2, py);
+
+      if (xb - xa > GIS_ZERO)
       {
-        px= (px + x0) / 2.0;
-        py= (y0 + scan_it.get_y()) / 2.0;
+        px= (xa + xb) / 2.0;
+        null_value= 0;
+        goto point_found;
       }
-      null_value= 0;
-      break;
+
+      pprev= NULL;
     }
-    pprev= NULL;
   }
 
   if (null_value)
     goto exit;
 
+point_found:
   str->set_charset(&my_charset_bin);
   str->length(0);
   if (str->reserve(SRID_SIZE, 512))
